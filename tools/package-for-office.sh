@@ -22,7 +22,7 @@ P="$TMP/$NAME"
 
 # This office's data out
 rm -f "$P"/config/server.conf "$P"/config/printers.yaml "$P"/config/users.csv "$P"/config/user-aliases.csv
-rm -f "$P"/docs/HANDOFF.md "$P"/README.md
+rm -f "$P"/docs/HANDOFF.md "$P"/docs/VCL-SETUP.md "$P"/README.md
 printf 'driver_name,inf_path\r\n# EXAMPLE Printer Driver Name,C:\\Drivers\\Example\\x64\\example.inf\r\n' > "$P/windows/drivers.csv"
 mv "$P/docs/INSTALL.md" "$P/README.md"
 # The install guide is now the top-level README: fix the links between the guides
