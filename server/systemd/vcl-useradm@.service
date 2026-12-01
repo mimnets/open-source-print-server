@@ -1,0 +1,9 @@
+[Unit]
+Description=VCL print user admin helper (one request)
+
+[Service]
+ExecStart=/usr/bin/python3 -I {{REPO}}/server/useradm.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=300

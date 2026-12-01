@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block head %}<meta http-equiv="refresh" content="30">{% endblock %}
+{% block title %}{{ name }} log{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('printers') }}">&larr; Printers</a></p>
+<h1>{{ name }} <small>{{ info }} · {{ uri }}</small></h1>
+
+<h2>Now</h2>
+<table class="narrow">
+  <tr><th>Queue state</th><td>{{ state }}{% if message %} — {{ message }}{% endif %}</td></tr>
+  <tr><th>Printer alerts</th><td>
+    {% if not health.reachable %}<span class="badge bad">printer does not answer (offline or sleeping deeply)</span>
+    {% elif not health.alerts %}<span class="badge ok">no problems</span>
+    {% else %}{% for text, level in health.alerts %}<span class="badge {{ level }}">{{ text }}</span> {% endfor %}{% endif %}
+  </td></tr>
+  {% if health.panel %}<tr><th>Panel message</th><td>{{ health.panel }}</td></tr>{% endif %}
+  {% for sname, pct, note in health.supplies %}
+  <tr><th>{{ sname }}</th><td>{{ (pct ~ '%') if pct is not none else note }}</td></tr>
+  {% endfor %}
+</table>
+
+<h2>Server log <small>errors, warnings and job steps for this printer, newest first</small></h2>
+{% if events %}
+<table>
+  <thead><tr><th>Time</th><th>Level</th><th>Message</th></tr></thead>
+  <tbody>
+  {% for e in events %}
+    <tr><td><small>{{ e.time }}</small></td>
+      <td><span class="badge {{ 'bad' if e.level == 'E' else ('warn' if e.level == 'W' else '') }}">{{ {'E': 'error', 'W': 'warning', 'I': 'info', 'D': 'detail'}.get(e.level, e.level) }}</span></td>
+      <td><small>{{ e.text }}</small></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No errors or warnings in the server log for this printer.</p>
+{% endif %}
+
+<h2>Jobs, last 7 days</h2>
+<table>
+  <thead><tr><th>Time</th><th>User</th><th>Computer</th><th>Document</th><th class="num">Pages</th><th>Counted by</th></tr></thead>
+  <tbody>
+  {% for j in recent %}
+    <tr><td>{{ j.time.strftime('%d %b %H:%M') }}</td><td>{{ j.user }}</td><td>{{ j.host }}</td>
+      <td class="doc">{{ j.title }}</td><td class="num">{{ j.pages }}</td>
+      <td><small>{{ {'counter': 'printer counter', 'document': 'document pages'}.get(j.source, 'CUPS log') }}</small></td></tr>
+  {% else %}
+    <tr><td colspan="6" class="empty">No jobs.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

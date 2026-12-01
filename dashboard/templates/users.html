@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<h1>Print users <small>{{ accounts|length }} accounts</small></h1>
+
+<h2>Add a user</h2>
+<form method="post" action="{{ url_for('users_add') }}" class="range">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Username <input name="username" value="{{ new_user }}" required pattern="[a-z_][a-z0-9_.\-]{0,31}"
+    title="lowercase letters, digits, . _ -" autocomplete="off"></label>
+  <label>Full name <input name="full_name" value="{{ new_name }}" maxlength="60"></label>
+  <label>Password <input name="password" type="password" required autocomplete="new-password"></label>
+  <label>Again <input name="password2" type="password" required autocomplete="new-password"></label>
+  <button>Add user</button>
+</form>
+<p class="hint">Use the person's <strong>Windows username and password</strong>, then Windows prints without asking.
+  For Microsoft/Entra accounts or PIN sign-in choose any password; the person runs <code>save-login.bat</code> once
+  (in the <a href="{{ url_for('pc_setup') }}">PC setup files</a>).</p>
+
+{% if missing %}
+<h2>In the staff list but no account yet <small>config/users.csv</small></h2>
+<p>{% for u, n in missing %}<a class="btn" href="{{ url_for('users', new=u, name=n) }}">{{ u }}{% if n and n|lower != u %} ({{ n }}){% endif %}</a> {% endfor %}</p>
+{% endif %}
+
+<h2>Accounts</h2>
+<table>
+  <thead><tr><th>User</th><th>Name</th><th>Status</th><th>Set password</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for u in accounts %}
+    <tr>
+      <td><strong>{{ u.username }}</strong>
+        {% if u.scan_account %}<span class="badge">copier scan account</span>{% endif %}
+        {% if u.printadmin %}<span class="badge">print admin</span>{% endif %}</td>
+      <td>{{ names.get(u.username) or (u.full_name if u.full_name != u.username else '') }}</td>
+      <td>{% if not u.samba %}<span class="badge warn">no password</span>
+        {% elif u.disabled %}<span class="badge bad">disabled</span>
+        {% else %}<span class="badge ok">active</span>{% endif %}</td>
+      <td>
+        <form method="post" action="{{ url_for('users_change', name=u.username, action='password') }}" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <input name="password" type="password" placeholder="new password" required autocomplete="new-password">
+          <input name="password2" type="password" placeholder="again" required autocomplete="new-password">
+          <button>Set</button>
+        </form>
+      </td>
+      <td class="actions">
+        {% if u.samba %}
+        <form method="post" action="{{ url_for('users_change', name=u.username, action='enable' if u.disabled else 'disable') }}" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button>{{ 'Enable' if u.disabled else 'Disable' }}</button>
+        </form>
+        {% endif %}
+        {% if not u.scan_account and not u.printadmin %}
+        <form method="post" action="{{ url_for('users_change', name=u.username, action='remove') }}" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <label><input type="checkbox" name="confirm" value="yes" required> sure</label>
+          <button class="danger">Remove</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5" class="empty">No print users found.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="hint">Disable = cannot print until enabled again (history is kept). Remove deletes the account; past usage stays in the reports.
+  If you change the password of the copier scan account, enter the new one on both copiers too.</p>
+{% endblock %}

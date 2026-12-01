@@ -1,0 +1,13 @@
+[Unit]
+Description=VCL print user admin helper socket (used by the dashboard Users page)
+
+[Socket]
+ListenStream=/run/vcl-useradm.sock
+SocketUser=root
+SocketGroup=printdash
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,40 @@
+# Printer queues on printsrv. server/install.sh reads this file.
+#
+# uri:            how CUPS reaches the printer
+# drivers:        tried in order until one is found:
+#                   raw            - pass data unchanged (Windows clients render with their own driver)
+#                   match:A;B      - first `lpinfo -m` line containing all words A and B (case-insensitive)
+#                   anything else  - exact model name as printed by `lpinfo -m`
+# accounting:     true = count pages with the printer's SNMP page counter (needed for Windows raw jobs)
+# counter_oid:    SNMP counter to use. Default = total pages (Printer-MIB), which also counts
+#                 photocopies; a "printer only" counter is better where the printer has one.
+# windows_driver: exact Windows Type 3 driver name (from the driver's .inf); bound by bind-drivers.sh
+# windows_mode:   smb (default) = \\printsrv\QUEUE with the vendor driver (Point and Print)
+#                 ipp = Windows adds http://printsrv:631/printers/QUEUE with its built-in IPP Class Driver
+# mac_ppd_glob:   Windows-only (raw) printers on a Mac: file pattern of the vendor's Mac PPD,
+#                 e.g. "*MP*2014*" (the Mac setup skips the printer if that driver is missing)
+# options:        default settings for Mac/Linux/IPP jobs (CUPS, see `lpoptions -p QUEUE -l`).
+#                 Windows defaults (paper size, duplex) are stored by the Windows driver on the
+#                 server: windows/set-server-defaults.ps1
+#
+# Windows jobs always arrive raw through Samba (cups options = raw), so the Linux driver below
+# is only used for Mac / Linux clients.
+#
+# You can leave this list empty and add printers on the dashboard instead
+# (Printers > + Add printer). Printers listed here cannot be removed on the dashboard.
+
+printers: []
+
+# Example (remove the [] above and the # in front of these lines):
+# printers:
+#   - name: OFFICE-LASER                   # queue name: letters, digits, - and _
+#     description: Office laser printer
+#     location: Office
+#     uri: socket://192.168.1.30:9100      # or ipp://IP/ipp/print, lpd://IP/queue
+#     drivers:
+#       - "match:LaserJet;M404"            # first matching Linux driver (for Macs)
+#       - "drv:///sample.drv/generpcl.ppd" # fallback: generic PCL
+#     accounting: true                     # count pages with the printer's counter
+#     default: true
+#     windows_mode: ipp                    # Windows built-in driver, nothing to upload
+#     options: { PageSize: A4 }

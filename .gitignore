@@ -1,0 +1,13 @@
+# Never commit secrets or local state
+*.env
+.env*
+secrets/
+*.key
+*.pem
+dashboard/.venv/
+__pycache__/
+*.log
+# Vendor driver files are downloaded locally, not stored in git
+drivers/
+# Packages made by tools/package-for-office.sh
+printsrv-*.tar.gz

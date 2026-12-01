@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Usage{% endblock %}
+{% block content %}
+<h1>Usage — {{ label }}</h1>
+
+<form method="get" class="range">
+  <a class="btn {{ 'active' if args.period == 'today' }}" href="{{ url_for('usage_report', period='today') }}">Today</a>
+  <a class="btn {{ 'active' if args.period == 'month' }}" href="{{ url_for('usage_report', period='month') }}">This month</a>
+  <input type="hidden" name="period" value="custom">
+  <label>From <input type="date" name="from" value="{{ args['from'] }}"></label>
+  <label>To <input type="date" name="to" value="{{ args['to'] }}"></label>
+  <button>Show</button>
+  <span class="spacer"></span>
+  <a class="btn" href="{{ url_for('usage_csv', kind='users', **args) }}">CSV per user</a>
+  <a class="btn" href="{{ url_for('usage_csv', kind='jobs', **args) }}">CSV all jobs</a>
+</form>
+
+<p class="total"><strong>{{ '{:,}'.format(total) }}</strong> pages in <strong>{{ job_count }}</strong> jobs</p>
+
+<h2>Per printer</h2>
+<table class="narrow">
+  <thead><tr><th>Printer</th><th class="num">Pages</th><th class="num">Jobs</th></tr></thead>
+  <tbody>
+  {% for name, p in by_printer %}
+    <tr><td>{{ name }}</td><td class="num">{{ '{:,}'.format(p.pages) }}{% if p.estimated %} <span class="est" title="{{ p.estimated }} job(s) counted from the CUPS log, not the printer counter">*</span>{% endif %}</td><td class="num">{{ p.jobs }}</td></tr>
+  {% else %}
+    <tr><td colspan="3" class="empty">No printing in this period.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Per user</h2>
+<table>
+  <thead><tr><th>User</th><th>Name</th>{% for p in printers %}<th class="num">{{ p }}</th>{% endfor %}<th class="num">Total</th><th class="num">Jobs</th></tr></thead>
+  <tbody>
+  {% for user, u in by_user %}
+    <tr><td><strong>{{ user }}</strong></td><td>{{ names.get(user, '') }}</td>
+      {% for p in printers %}<td class="num">{{ u[p] or '' }}</td>{% endfor %}
+      <td class="num"><strong>{{ u.total }}</strong>{% if u.estimated %} <span class="est">*</span>{% endif %}</td><td class="num">{{ u.jobs }}</td></tr>
+  {% else %}
+    <tr><td colspan="{{ printers|length + 4 }}" class="empty">No printing in this period.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="hint">* includes jobs counted from the CUPS log instead of the printer's page counter (e.g. Epson L805); Windows jobs on those printers may show 1 page per job.</p>
+
+<h2>Jobs {% if job_count > 500 %}<small>(newest 500 of {{ job_count }} — use CSV for all)</small>{% endif %}</h2>
+<table>
+  <thead><tr><th>Time</th><th>Printer</th><th>User</th><th>Computer</th><th>Document</th><th class="num">Pages</th><th>Counted by</th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr><td>{{ j.time.strftime('%d %b %H:%M') }}</td><td>{{ j.printer }}</td><td>{{ j.user }}</td><td>{{ j.host }}</td>
+      <td class="doc" title="{{ j.title }}">{{ j.title }}</td><td class="num">{{ j.pages }}</td>
+      <td><small>{{ {'counter': 'printer counter', 'document': 'document pages'}.get(j.source, 'CUPS log') }}</small></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

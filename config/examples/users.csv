@@ -1,0 +1,4 @@
+username,full_name
+# One line per person: their Windows username and full name (shown in usage reports).
+# The dashboard (Users page) lists these people so you can create their accounts in one click.
+# jdoe,Jane Doe

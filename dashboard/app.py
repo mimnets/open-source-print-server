@@ -1,0 +1,816 @@
+"""VCL print dashboard — live jobs, printer status, usage reports.
+
+Runs on printsrv under gunicorn (see vcl-printdash.service).
+Config: /etc/vcl-printdash/config.ini  (secret key + login users, made by install.sh)
+"""
+import configparser
+import csv
+import datetime as dt
+import functools
+import io
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import time
+import zipfile
+from urllib.parse import urlsplit
+
+import cups
+from flask import (Flask, Response, abort, flash, redirect, render_template,
+                   request, session, url_for)
+from werkzeug.security import check_password_hash
+
+import printer_status
+import usage
+
+CONFIG_PATH = os.environ.get("VCL_DASH_CONFIG", "/etc/vcl-printdash/config.ini")
+SNMP_COMMUNITY = "public"
+OID_COUNTER = "1.3.6.1.2.1.43.10.2.1.4.1.1"
+
+
+def read_config():
+    cfg = configparser.ConfigParser()
+    cfg.read(CONFIG_PATH)
+    return cfg
+
+
+_cfg = read_config()
+app = Flask(__name__)
+app.secret_key = _cfg.get("dashboard", "secret_key", fallback=None) or secrets.token_hex(32)
+app.config.update(
+    # Own cookie name: browsers share cookies across ports of one host, and a "session" cookie
+    # with path /printers (from another service on printsrv) made /printers ask for login again.
+    SESSION_COOKIE_NAME="vcl_dash_session",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Strict",
+    SESSION_COOKIE_SECURE=_cfg.getboolean("dashboard", "https", fallback=True),
+    PERMANENT_SESSION_LIFETIME=dt.timedelta(hours=8),
+)
+
+JOB_STATES = {3: "pending", 4: "held", 5: "printing", 6: "stopped",
+              7: "canceled", 8: "aborted", 9: "completed"}
+PRINTER_STATES = {3: "idle", 4: "printing", 5: "stopped"}
+
+
+# ---------------------------------------------------------------- helpers
+def login_required(view):
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        if not session.get("user"):
+            return redirect(url_for("login", next=request.path))
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def csrf_token():
+    if "csrf" not in session:
+        session["csrf"] = secrets.token_hex(16)
+    return session["csrf"]
+
+
+def check_csrf():
+    if not secrets.compare_digest(request.form.get("csrf", ""), session.get("csrf", "")):
+        abort(400, "Bad form token, reload the page.")
+
+
+app.jinja_env.globals["csrf_token"] = csrf_token
+
+
+def conn():
+    return cups.Connection()
+
+
+def real_uri(device_uri):
+    return device_uri[len("acct:/"):] if device_uri.startswith("acct:/") else device_uri
+
+
+def reachable(device_uri):
+    parts = urlsplit(real_uri(device_uri))
+    if not parts.hostname:
+        return None
+    port = parts.port or {"socket": 9100, "lpd": 515, "ipp": 631, "ipps": 631, "http": 80}.get(parts.scheme, 9100)
+    try:
+        with socket.create_connection((parts.hostname, port), timeout=1.5):
+            return True
+    except OSError:
+        return False
+
+
+def counter_oids():
+    """Printer-only counters per queue from /etc/vcl-printsrv/counters.conf."""
+    oids = {}
+    try:
+        with open("/etc/vcl-printsrv/counters.conf", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and not parts[0].startswith("#"):
+                    oids[parts[0]] = parts[1]
+    except OSError:
+        pass
+    return oids
+
+
+def page_counter(device_uri, oid=OID_COUNTER):
+    host = urlsplit(real_uri(device_uri)).hostname
+    if not host or not re.fullmatch(r"[0-9.]+", oid):
+        return None
+    try:
+        out = subprocess.run(["snmpget", "-v1", "-c", SNMP_COMMUNITY, "-Oqv", "-t", "1", "-r", "0", host, oid],
+                             capture_output=True, text=True, timeout=4).stdout.strip()
+        value = int(re.search(r"(\d+)\s*$", out).group(1))
+        return value or None
+    except (OSError, subprocess.TimeoutExpired, AttributeError, ValueError):
+        return None
+
+
+def parse_range():
+    """Return (start, end, label, args) from ?period=today|month|custom&from=&to=."""
+    now = dt.datetime.now().astimezone()
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    period = request.args.get("period", "today")
+    if period == "month":
+        start = today.replace(day=1)
+        end = today + dt.timedelta(days=1)
+        label = start.strftime("%B %Y")
+    elif period == "custom":
+        try:
+            d1 = dt.date.fromisoformat(request.args.get("from", ""))
+            d2 = dt.date.fromisoformat(request.args.get("to", ""))
+        except ValueError:
+            d1 = d2 = today.date()
+        if d2 < d1:
+            d1, d2 = d2, d1
+        tz = now.tzinfo
+        start = dt.datetime.combine(d1, dt.time(), tz)
+        end = dt.datetime.combine(d2 + dt.timedelta(days=1), dt.time(), tz)
+        label = f"{d1} to {d2}"
+    else:
+        period = "today"
+        start, end = today, today + dt.timedelta(days=1)
+        label = "Today " + today.strftime("%d %b %Y")
+    args = {"period": period, "from": start.date().isoformat(),
+            "to": (end - dt.timedelta(days=1)).date().isoformat()}
+    return start, end, label, args
+
+
+# ---------------------------------------------------------------- auth
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        user = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        cfg = read_config()        # re-read so set-password.sh needs no restart
+        stored = cfg.get("users", user, fallback=None) if user else None
+        if stored and check_password_hash(stored, password):
+            session.clear()
+            session.permanent = True
+            session["user"] = user
+            nxt = request.args.get("next", "")
+            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("jobs"))
+        time.sleep(1)
+        flash("Wrong username or password.", "error")
+    return render_template("login.html")
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+# ---------------------------------------------------------------- pages
+@app.route("/")
+@login_required
+def jobs():
+    c = conn()
+    attrs = ["job-id", "job-name", "job-originating-user-name", "job-printer-uri", "job-state",
+             "job-state-reasons", "job-media-sheets-completed", "job-impressions-completed",
+             "time-at-creation", "job-k-octets", "job-originating-host-name"]
+    raw = c.getJobs(which_jobs="not-completed", my_jobs=False, requested_attributes=attrs)
+    messages = {n: p.get("printer-state-message", "") for n, p in c.getPrinters().items()}
+    rows = []
+    for jid, a in sorted(raw.items()):
+        printer = a.get("job-printer-uri", "").rsplit("/", 1)[-1]
+        state = JOB_STATES.get(a.get("job-state"), str(a.get("job-state")))
+        rows.append({
+            "id": jid,
+            "printer": printer,
+            "detail": messages.get(printer, "") if state == "printing" else "",
+            "user": a.get("job-originating-user-name", "-"),
+            "host": a.get("job-originating-host-name", ""),
+            "title": usage.clean_title(a.get("job-name", "")),
+            "pages": a.get("job-impressions-completed") or a.get("job-media-sheets-completed") or 0,
+            "size_kb": a.get("job-k-octets", 0),
+            "state": state,
+            "reasons": a.get("job-state-reasons", ""),
+            "created": dt.datetime.fromtimestamp(a.get("time-at-creation", 0)).strftime("%d %b %H:%M:%S"),
+        })
+    return render_template("jobs.html", rows=rows, page="jobs")
+
+
+@app.route("/cancel/<int:job_id>", methods=["POST"])
+@login_required
+def cancel(job_id):
+    check_csrf()
+    try:
+        conn().cancelJob(job_id)
+        flash(f"Job {job_id} canceled.", "ok")
+    except cups.IPPError as e:
+        flash(f"Could not cancel job {job_id}: {e}", "error")
+    return redirect(url_for("jobs"))
+
+
+@app.route("/printers")
+@login_required
+def printers():
+    c = conn()
+    queued = {}
+    for a in c.getJobs(which_jobs="not-completed", my_jobs=False,
+                       requested_attributes=["job-printer-uri"]).values():
+        name = a.get("job-printer-uri", "").rsplit("/", 1)[-1]
+        queued[name] = queued.get(name, 0) + 1
+    default = c.getDefault()
+    oids = counter_oids()
+    rows = []
+    for name, a in sorted(c.getPrinters().items()):
+        uri = a.get("device-uri", "")
+        health = printer_status.status(urlsplit(real_uri(uri)).hostname)
+        rows.append({
+            "health": health,
+            "name": name,
+            "info": a.get("printer-info", ""),
+            "uri": real_uri(uri),
+            "accounting": uri.startswith("acct:/"),
+            "state": PRINTER_STATES.get(a.get("printer-state"), "?"),
+            "message": a.get("printer-state-message", ""),
+            "accepting": c.getPrinterAttributes(
+                name, requested_attributes=["printer-is-accepting-jobs"]).get("printer-is-accepting-jobs", True),
+            "online": reachable(uri),
+            "queued": queued.get(name, 0),
+            "counter": page_counter(uri, oids.get(name, OID_COUNTER)),
+            "counter_kind": "printed pages" if name in oids else "total incl. copies",
+            "default": name == default,
+        })
+    dash_names = {str(p["name"]) for p in all_printers() if p.get("dashboard")}
+    return render_template("printers.html", rows=rows, page="printers", dash_names=dash_names)
+
+
+CUPS_ERROR_LOG = "/var/log/cups/error_log"
+LOG_LINE_RE = re.compile(r"^([EWIDX]) \[([^\]]+)\] (.*)$")
+
+
+@app.route("/printers/<name>/log")
+@login_required
+def printer_log(name):
+    c = conn()
+    printers = c.getPrinters()
+    if name not in printers:
+        abort(404)
+    a = printers[name]
+    uri = a.get("device-uri", "")
+    health = printer_status.status(urlsplit(real_uri(uri)).hostname)
+
+    # Job ids of this printer (recent), to pick its "[Job N]" lines from the CUPS log
+    job_ids = set()
+    for jid, ja in c.getJobs(which_jobs="all", my_jobs=False, limit=300,
+                             requested_attributes=["job-id", "job-printer-uri"]).items():
+        if ja.get("job-printer-uri", "").rsplit("/", 1)[-1] == name:
+            job_ids.add(str(jid))
+    job_re = re.compile(r"\[Job (\d+)\]")
+
+    events = []
+    for path in (CUPS_ERROR_LOG + ".O", CUPS_ERROR_LOG):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    m = LOG_LINE_RE.match(line.rstrip("\n"))
+                    if not m:
+                        continue
+                    level, when, text = m.groups()
+                    jm = job_re.search(text)
+                    mine = name in text or (jm and jm.group(1) in job_ids)
+                    important = level in "EW" or "acct:" in text or "STATE:" in text or "printer-state" in text
+                    if mine and (important or level == "I"):
+                        events.append({"level": level, "time": when.split(" ")[0], "text": text[:300]})
+        except OSError:
+            continue
+    events = events[-200:][::-1]
+
+    now = dt.datetime.now().astimezone()
+    recent = [j for j in usage.load_jobs(now - dt.timedelta(days=7), now + dt.timedelta(minutes=1))
+              if j["printer"] == name][:50]
+    return render_template("printer_log.html", page="printers", name=name, info=a.get("printer-info", ""),
+                           uri=real_uri(uri), state=PRINTER_STATES.get(a.get("printer-state"), "?"),
+                           message=a.get("printer-state-message", ""), health=health,
+                           events=events, recent=recent)
+
+
+@app.route("/usage")
+@login_required
+def usage_report():
+    start, end, label, args = parse_range()
+    job_list = usage.load_jobs(start, end)
+    by_user, by_printer, printer_names = usage.summarize(job_list)
+    return render_template(
+        "usage.html", page="usage", label=label, args=args,
+        by_user=sorted(by_user.items(), key=lambda kv: -kv[1]["total"]),
+        by_printer=sorted(by_printer.items()), printers=printer_names,
+        jobs=job_list[:500], job_count=len(job_list), names=usage.full_names(),
+        total=sum(p["pages"] for p in by_printer.values()),
+    )
+
+
+@app.route("/usage.csv")
+@login_required
+def usage_csv():
+    start, end, label, args = parse_range()
+    job_list = usage.load_jobs(start, end)
+    kind = request.args.get("kind", "users")
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    if kind == "jobs":
+        w.writerow(["time", "printer", "job_id", "user", "pages", "source", "computer", "document"])
+        for j in job_list:
+            w.writerow([j["time"].strftime("%Y-%m-%d %H:%M:%S"), j["printer"], j["job_id"], j["user"],
+                        j["pages"], j["source"], j["host"], j["title"]])
+    else:
+        by_user, _by_printer, printer_names = usage.summarize(job_list)
+        names = usage.full_names()
+        w.writerow(["username", "full_name", *printer_names, "total_pages", "jobs"])
+        for user, u in sorted(by_user.items()):
+            w.writerow([user, names.get(user, ""), *[u[p] for p in printer_names], u["total"], u["jobs"]])
+    filename = f"print-usage-{kind}-{args['from']}_{args['to']}.csv"
+    return Response(buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename={filename}"})
+
+
+# ---------------------------------------------------------------- setup + downloads
+REPO_DIR = os.environ.get("VCL_REPO", "/opt/vcl-printer")
+STATE_DIR = os.environ.get("STATE_DIRECTORY", "/var/lib/vcl-printdash")
+CHECKLIST_FILE = os.path.join(STATE_DIR, "checklist.json")
+USERADM_SOCKET = "/run/vcl-useradm.sock"
+WINDOWS_FILES = ["setup-printers.bat", "setup-printers.ps1", "save-login.bat",
+                 "check-printers.bat", "check-printers.ps1"]
+
+# Rollout steps. auto: checked live by the dashboard; manual: ticked by the admin.
+# One "scan_<folder>" step per copier folder (SCAN_SUBDIRS) is added in front, see checklist().
+CHECKLIST = [
+    ("router", "Router: DHCP reservation for the print server", "manual"),
+    ("users", "Staff accounts created (Users page)", "manual"),
+    ("pcs", "All Windows PCs set up (setup-printers.bat)", "manual"),
+    ("mac", "Mac test: a test page to each printer", "manual"),
+    ("fallback", "One week with the old print system as fallback, then switch it off", "manual"),
+    ("sudo", "Remove the temporary passwordless sudo on the server", "auto"),
+    ("maxjobtime", "Optional: shorter CUPS MaxJobTime for forgotten jobs", "manual"),
+]
+
+
+def checklist(conf):
+    scans = [(f"scan_{d.lower()}", f"{d} scan-to-folder", "auto") for d in conf.get("SCAN_SUBDIRS", "").split()]
+    return scans + CHECKLIST
+
+
+@app.context_processor
+def site_names():
+    """Office name for the page header (ORG_NAME in config/server.conf)."""
+    conf = server_conf()
+    return {"org_name": conf.get("ORG_NAME", ""), "server_name": conf.get("SERVER_NAME", "printsrv"),
+            "server_ip": conf.get("SERVER_IP", "")}
+
+
+def server_conf():
+    """Key=value settings from config/server.conf (no passwords in there)."""
+    vals = {}
+    try:
+        with open(os.path.join(REPO_DIR, "config", "server.conf"), encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$", line)
+                if m:
+                    vals[m.group(1)] = m.group(2).strip("\"'")
+    except OSError:
+        pass
+    return vals
+
+
+def load_checklist():
+    try:
+        with open(CHECKLIST_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_checklist(data):
+    tmp = CHECKLIST_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, CHECKLIST_FILE)
+
+
+def latest_file(folder):
+    """(name, datetime) of the newest file in folder, or None."""
+    best = None
+    try:
+        for e in os.scandir(folder):
+            if e.is_file():
+                t = e.stat().st_mtime
+                if not best or t > best[1]:
+                    best = (e.name, t)
+    except OSError:
+        return None
+    return (best[0], dt.datetime.fromtimestamp(best[1])) if best else None
+
+
+def server_mac(ip):
+    """MAC address of the network card (for the router reservation)."""
+    try:
+        for nic in sorted(os.listdir("/sys/class/net")):
+            if nic == "lo":
+                continue
+            with open(f"/sys/class/net/{nic}/address", encoding="ascii") as f:
+                return f.read().strip()
+    except OSError:
+        pass
+    return "?"
+
+
+def all_printers():
+    """config/printers.yaml + printers added on the dashboard (server/lib/printers.py)."""
+    import sys
+    lib = os.path.join(REPO_DIR, "server", "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import printers as printers_cfg
+    try:
+        return printers_cfg.load_all(os.path.join(REPO_DIR, "config", "printers.yaml"))
+    except (OSError, ValueError) as e:
+        app.logger.warning("printers.yaml: %s", e)
+        return []
+
+
+# ---------------------------------------------------------------- add printer
+PRINTER_PORTS = (9100, 631, 515)
+
+
+def _port_open(ip, port, timeout=0.6):
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _snmp_descr(ip):
+    """Model text from the printer (SNMP sysDescr / hrDeviceDescr)."""
+    for oid in ("1.3.6.1.2.1.25.3.2.1.3.1", "1.3.6.1.2.1.1.1.0"):
+        try:
+            out = subprocess.run(["snmpget", "-v1", "-c", SNMP_COMMUNITY, "-Oqv", "-t", "1", "-r", "0", ip, oid],
+                                 capture_output=True, text=True, timeout=4).stdout.strip().strip('"')
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        if out and "No Such" not in out and "Timeout" not in out:
+            return re.sub(r"[\x00-\x1f]", " ", out)[:120]
+    return ""
+
+
+def _ipp_path(ip):
+    """First IPP path the printer answers on (for driverless printing), or None."""
+    for path in ("/ipp/print", "/ipp", "/ipp/printer", "/"):
+        try:
+            r = subprocess.run(["ipptool", "-q", "-T", "3", f"ipp://{ip}:631{path}", "get-printer-attributes.test"],
+                               capture_output=True, timeout=8)
+            if r.returncode == 0:
+                return path
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return None
+
+
+def probe_printer(ip):
+    ports = [p for p in PRINTER_PORTS if _port_open(ip, p, 1.5)]
+    info = {"ip": ip, "ports": ports, "model": _snmp_descr(ip), "uris": []}
+    if 631 in ports:
+        path = _ipp_path(ip)
+        if path:
+            info["ipp"] = f"ipp://{ip}:631{path}" if path != "/" else f"ipp://{ip}:631/"
+            info["uris"].append((info["ipp"], "IPP — needed for driverless printing"))
+    if 9100 in ports:
+        info["uris"].insert(0, (f"socket://{ip}:9100", "Raw port 9100 — most reliable (recommended)"))
+    if 515 in ports:
+        info["uris"].append((f"lpd://{ip}/lp", "LPD"))
+    return info
+
+
+def scan_network(cidr_ip):
+    """Hosts in the server's /24 with a printer port open."""
+    from concurrent.futures import ThreadPoolExecutor
+    base = ".".join(cidr_ip.split(".")[:3])
+    hosts = [f"{base}.{i}" for i in range(1, 255) if f"{base}.{i}" != cidr_ip]   # not printsrv itself
+
+    def check(ip):
+        return ip if any(_port_open(ip, p, 0.5) for p in (9100, 631, 515)) else None
+
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        found = [ip for ip in pool.map(check, hosts) if ip]
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        models = list(pool.map(_snmp_descr, found))
+    in_use = {}
+    for name, a in conn().getPrinters().items():
+        h = urlsplit(real_uri(a.get("device-uri", ""))).hostname
+        if h:
+            in_use[h] = name
+    return [{"ip": ip, "model": m, "queue": in_use.get(ip)} for ip, m in zip(found, models)]
+
+
+def model_query(descr):
+    """Search words for the driver list from the printer's model text."""
+    words = [w for w in re.findall(r"[A-Za-z]*\d[A-Za-z0-9-]*|[A-Za-z]{3,}", descr or "")
+             if w.lower() not in ("network", "printer", "series", "model", "version", "corporation", "inc")]
+    return " ".join(words[:2])
+
+
+@app.route("/printers/add", methods=["GET"])
+@login_required
+def printer_add_form():
+    conf = server_conf()
+    ip = request.args.get("ip", "").strip()
+    found = scan_network(conf.get("SERVER_IP", "")) if request.args.get("scan") else None
+    probe = None
+    if ip:
+        if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+            flash("Type an IP address like 192.168.1.30", "error")
+            ip = ""
+        else:
+            probe = probe_printer(ip)
+            if not probe["ports"]:
+                flash(f"No printer answers on {ip} (ports 9100, 631, 515). Is it switched on and on the network?", "error")
+    query = request.args.get("q", "") or (model_query(probe["model"]) if probe else "")
+    models = useradm("models", timeout=90, query=query).get("models", []) if query else []
+    drivers = useradm("windrivers").get("drivers", []) if probe else []
+    suggested = re.sub(r"[^A-Za-z0-9]+", "-", model_query(probe["model"]) if probe else "").strip("-").upper()
+    return render_template("printer_add.html", page="printers", ip=ip, found=found, probe=probe,
+                           query=query, models=models, drivers=drivers, suggested=suggested[:40])
+
+
+@app.route("/printers/add", methods=["POST"])
+@login_required
+def printer_add():
+    check_csrf()
+    f = request.form
+    res = useradm("printer_add", timeout=190, name=f.get("name", ""), description=f.get("description", ""),
+                  location=f.get("location", ""), uri=f.get("uri", ""), model=f.get("model", ""),
+                  windows_mode=f.get("windows_mode", ""), windows_driver=f.get("windows_driver", ""),
+                  accounting=f.get("accounting") == "1", counter_oid=f.get("counter_oid", ""))
+    if res.get("ok"):
+        flash(res["message"], "ok")
+        return redirect(url_for("printers"))
+    flash(res.get("error", "error"), "error")
+    return redirect(url_for("printer_add_form", ip=f.get("ip", "")))
+
+
+@app.route("/printers/<name>/remove", methods=["POST"])
+@login_required
+def printer_remove(name):
+    check_csrf()
+    if request.form.get("confirm") != "yes":
+        flash(f"Tick 'sure' to remove {name}.", "error")
+        return redirect(url_for("printers"))
+    res = useradm("printer_remove", timeout=60, name=name)
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("printers"))
+
+
+@app.route("/drivers/register", methods=["POST"])
+@login_required
+def drivers_register():
+    check_csrf()
+    res = useradm("drivers_register", timeout=170)
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(request.form.get("back") or url_for("printers"))
+
+
+@app.route("/download/driver-upload.zip")
+@login_required
+def download_driver_upload():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in ("upload-driver.bat", "upload-driver.ps1", "export-drivers.ps1"):
+            z.write(os.path.join(REPO_DIR, "windows", name), f"printsrv-driver-upload/{name}")
+    return Response(buf.getvalue(), mimetype="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=printsrv-driver-upload.zip"})
+
+
+@app.route("/pc-setup")
+def pc_setup():
+    """Public: download page for setting up a PC (no passwords in these files)."""
+    return render_template("pc_setup.html", page="pc-setup", conf=server_conf())
+
+
+@app.route("/download/windows-setup.zip")
+def download_windows():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in WINDOWS_FILES:
+            z.write(os.path.join(REPO_DIR, "windows", name), f"printsrv-setup/{name}")
+        # Current printer list, so setup/check also know printers added on the dashboard
+        lines = ["name,windows_mode,default"]
+        for p in all_printers():
+            mode = str(p.get("windows_mode") or "smb")
+            if mode != "none":
+                lines.append(f"{p['name']},{mode},{'1' if p.get('default') else '0'}")
+        z.writestr("printsrv-setup/printers.csv", "\r\n".join(lines) + "\r\n")
+        conf = server_conf()
+        z.writestr("printsrv-setup/site.ini", f"server={conf.get('SERVER_NAME', 'printsrv')}\r\n"
+                                              f"ip={conf.get('SERVER_IP', '')}\r\n")
+        z.writestr("printsrv-setup/READ-ME.txt", (
+            "1. Extract this ZIP (right-click > Extract All).\r\n"
+            "2. Right-click setup-printers.bat > Run as administrator.\r\n"
+            "   If Windows says 'Windows protected your PC': More info > Run anyway.\r\n"
+            "3. Wait for SUCCESS, then print a test page.\r\n"
+            "4. People who sign in with a Microsoft/Entra account or a PIN: they double-click\r\n"
+            "   save-login.bat themselves (NOT as administrator) and type their print login.\r\n"
+            "5. Sign out and in again: drive S: shows the scan folder.\r\n"
+            "\r\n"
+            "Check a PC any time: double-click check-printers.bat (no administrator needed).\r\n"
+            "It shows ALL OK or what is missing, and can run the setup for you.\r\n"
+            "Running setup-printers.bat again is safe: it never adds a printer twice.\r\n"))
+    return Response(buf.getvalue(), mimetype="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=printsrv-windows-setup.zip"})
+
+
+@app.route("/download/setup-mac.sh")
+def download_mac():
+    with open(os.path.join(REPO_DIR, "mac", "setup-mac.sh"), encoding="utf-8") as f:
+        script = f.read()
+    # Fill in this office's server and printers (block between the @@SITE markers)
+    conf = server_conf()
+    queues, raw, default = [], [], ""
+    for p in all_printers():
+        drivers = p.get("drivers") or ["raw"]
+        drivers = [drivers] if isinstance(drivers, str) else drivers
+        name = str(p["name"])
+        if drivers == ["raw"]:      # Windows-only on the server: Mac needs the vendor's Mac driver
+            if p.get("mac_ppd_glob"):
+                raw.append(f"{name}|{p['mac_ppd_glob']}")
+            continue
+        queues.append(name)
+        if p.get("default"):
+            default = name
+    q = lambda items: " ".join('"' + re.sub(r'["$`\\]', "", i) + '"' for i in items)
+    site = (f'SERVER="{conf.get("SERVER_NAME", "printsrv")}.local"\n'
+            f'SERVER_IP="{conf.get("SERVER_IP", "")}"\n'
+            f"QUEUES=({q(queues)})\n"
+            f"VENDOR_QUEUES=({q(raw)})\n"
+            f'DEFAULT="{default or (queues[0] if queues else "")}"\n')
+    script = re.sub(r"(# @@SITE-BEGIN[^\n]*\n).*?(# @@SITE-END)", lambda m: m.group(1) + site + m.group(2),
+                    script, flags=re.S)
+    data = script.encode("utf-8")
+    return Response(data, mimetype="text/x-shellscript",
+                    headers={"Content-Disposition": "attachment; filename=setup-mac.sh"})
+
+
+@app.route("/setup")
+@login_required
+def setup():
+    conf = server_conf()
+    scan_dir = conf.get("SCAN_DIR", "/srv/scan")
+    folders = [{"name": d, "latest": latest_file(os.path.join(scan_dir, d))}
+               for d in conf.get("SCAN_SUBDIRS", "").split()]
+    try:
+        with open("/etc/samba/smb.conf", encoding="utf-8") as f:
+            smb1 = bool(re.search(r"^\s*server min protocol\s*=\s*NT1", f.read(), re.M | re.I))
+    except OSError:
+        smb1 = None
+
+    # Which Windows PCs printed recently (= set up and working)
+    now = dt.datetime.now().astimezone()
+    pcs = {}
+    for j in usage.load_jobs(now - dt.timedelta(days=30), now + dt.timedelta(minutes=1)):
+        h = (j.get("host") or "").strip()
+        if h and h not in ("-", "localhost") and h not in pcs:
+            pcs[h] = j["time"]
+
+    state = load_checklist()
+    auto = {f"scan_{f['name'].lower()}": bool(f["latest"]) for f in folders}
+    auto["sudo"] = not os.path.exists("/etc/sudoers.d/90-setup")
+    items = []
+    for key, title, kind in checklist(conf):
+        s = state.get(key, {})
+        items.append({"key": key, "title": title, "kind": kind,
+                      "done": auto[key] if kind == "auto" else bool(s.get("done")),
+                      "by": s.get("by"), "at": s.get("at")})
+    return render_template("setup.html", page="setup", conf=conf, folders=folders, smb1=smb1,
+                           pcs=sorted(pcs.items(), key=lambda kv: kv[1], reverse=True),
+                           items=items, mac=server_mac(conf.get("SERVER_IP")))
+
+
+@app.route("/setup/check/<key>", methods=["POST"])
+@login_required
+def setup_check(key):
+    check_csrf()
+    if key not in {k for k, _t, kind in checklist(server_conf()) if kind == "manual"}:
+        abort(404)
+    state = load_checklist()
+    if request.form.get("done") == "1":
+        state[key] = {"done": True, "by": session["user"],
+                      "at": dt.datetime.now().strftime("%Y-%m-%d %H:%M")}
+    else:
+        state.pop(key, None)
+    try:
+        save_checklist(state)
+    except OSError as e:
+        flash(f"Could not save: {e}", "error")
+    return redirect(url_for("setup") + "#checklist")
+
+
+# ---------------------------------------------------------------- users
+def useradm(op, timeout=45, **kw):
+    """Ask the root helper (server/useradm.py via vcl-useradm.socket)."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(USERADM_SOCKET)
+            s.sendall((json.dumps({"op": op, "by": session.get("user"), **kw}) + "\n").encode())
+            s.shutdown(socket.SHUT_WR)
+            data = b""
+            while chunk := s.recv(65536):
+                data += chunk
+        return json.loads(data.decode() or "{}")
+    except (OSError, ValueError) as e:
+        return {"ok": False, "error": f"user helper not reachable ({e}); re-run install.sh"}
+
+
+@app.route("/users")
+@login_required
+def users():
+    res = useradm("list")
+    accounts = res.get("users", []) if res.get("ok") else []
+    if not res.get("ok"):
+        flash(res.get("error", "error"), "error")
+    existing = {u["username"] for u in accounts}
+    names = usage.full_names()
+    # People in users.csv without an account yet
+    missing = []
+    try:
+        with open(os.path.join(usage.CONF_DIR, "users.csv"), encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                u = row.get("username", "").strip().lower()
+                if u and not u.startswith("#") and u not in existing:
+                    missing.append((u, row.get("full_name", "").strip()))
+    except OSError:
+        pass
+    return render_template("users.html", page="users", accounts=accounts, names=names, missing=missing,
+                           new_user=request.args.get("new", ""), new_name=request.args.get("name", ""))
+
+
+def users_action(op, **kw):
+    check_csrf()
+    res = useradm(op, **kw)
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"),
+          "ok" if res.get("ok") else "error")
+    return redirect(url_for("users"))
+
+
+@app.route("/users/add", methods=["POST"])
+@login_required
+def users_add():
+    if request.form.get("password", "") != request.form.get("password2", ""):
+        flash("The two passwords are not the same.", "error")
+        return redirect(url_for("users", new=request.form.get("username", ""),
+                                name=request.form.get("full_name", "")))
+    return users_action("add", username=request.form.get("username", ""),
+                        full_name=request.form.get("full_name", ""),
+                        password=request.form.get("password", ""))
+
+
+@app.route("/users/<name>/<action>", methods=["POST"])
+@login_required
+def users_change(name, action):
+    if action == "password":
+        if request.form.get("password", "") != request.form.get("password2", ""):
+            check_csrf()
+            flash("The two passwords are not the same.", "error")
+            return redirect(url_for("users"))
+        return users_action("passwd", username=name, password=request.form.get("password", ""))
+    if action == "remove" and request.form.get("confirm") != "yes":
+        check_csrf()
+        flash(f"Tick 'sure' to remove {name}.", "error")
+        return redirect(url_for("users"))
+    if action not in ("disable", "enable", "remove"):
+        abort(404)
+    return users_action(action, username=name)
+
+
+@app.after_request
+def security_headers(resp):
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self'; script-src 'self'"
+    return resp
+
+
+if __name__ == "__main__":   # local testing only
+    app.run(host="127.0.0.1", port=8631, debug=True)

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
+{% block title %}Live jobs{% endblock %}
+{% block content %}
+<h1>Live jobs <small>refreshes every 10 s</small></h1>
+{% if not rows %}
+  <p class="empty">No jobs waiting or printing.</p>
+{% else %}
+<table>
+  <thead><tr><th>Job</th><th>Printer</th><th>User</th><th>Computer</th><th>Document</th>
+    <th class="num">Pages</th><th class="num">Size</th><th>Status</th><th>Sent</th><th></th></tr></thead>
+  <tbody>
+  {% for j in rows %}
+    <tr>
+      <td>{{ j.id }}</td><td>{{ j.printer }}</td><td><strong>{{ j.user }}</strong></td>
+      <td>{{ j.host }}</td><td class="doc" title="{{ j.title }}">{{ j.title }}</td>
+      <td class="num">{{ j.pages or '-' }}</td><td class="num">{{ j.size_kb }} KB</td>
+      <td><span class="badge {{ j.state }}">{{ j.state }}</span>{% if j.detail %}<br><small>{{ j.detail }}</small>{% endif %}</td><td>{{ j.created }}</td>
+      <td>
+        <form method="post" action="{{ url_for('cancel', job_id=j.id) }}">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button class="danger">Cancel</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

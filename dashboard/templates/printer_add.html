@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}Add printer{% endblock %}
+{% block content %}
+<h1>Add a printer</h1>
+<div class="steps">
+
+<section class="step">
+  <h2>1. Find the printer</h2>
+  <form method="get" action="{{ url_for('printer_add_form') }}" class="range">
+    <label>Printer IP address <input name="ip" value="{{ ip }}" placeholder="e.g. {{ (server_ip or "192.168.1.124").rsplit(".", 1)[0] }}.30" required></label>
+    <button>Check this printer</button>
+    <span class="muted">or</span>
+    <a class="btn" href="{{ url_for('printer_add_form', scan=1) }}">Find printers on the network</a>
+  </form>
+  <p class="hint">Give the new printer a fixed IP first (on the printer's panel or as a reservation in the router).
+    The network search takes about 10-20 seconds.</p>
+  {% if found is not none %}
+  <table class="narrow">
+    <thead><tr><th>IP</th><th>Model (from the printer)</th><th></th></tr></thead>
+    <tbody>
+    {% for d in found %}
+      <tr><td>{{ d.ip }}</td><td>{{ d.model or '?' }}</td>
+        <td>{% if d.queue %}<span class="badge">already added: {{ d.queue }}</span>
+          {% else %}<a class="btn" href="{{ url_for('printer_add_form', ip=d.ip) }}">Use this</a>{% endif %}</td></tr>
+    {% else %}
+      <tr><td colspan="3" class="empty">No printers found. Type the IP above.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+{% if probe and probe.ports %}
+<section class="step">
+  <h2>2. Driver for Mac / Linux (on the server)</h2>
+  <p>Printer <strong>{{ probe.ip }}</strong>: {{ probe.model or 'model not reported' }} —
+    ports {% for p in probe.ports %}<code>{{ p }}</code> {% endfor %}</p>
+  <form method="get" action="{{ url_for('printer_add_form') }}" class="range">
+    <input type="hidden" name="ip" value="{{ ip }}">
+    <label>Search drivers <input name="q" value="{{ query }}" placeholder="e.g. Kyocera 2040"></label>
+    <button>Search</button>
+  </form>
+</section>
+
+<form method="post" action="{{ url_for('printer_add') }}" class="steps">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="ip" value="{{ ip }}">
+
+  <section class="step">
+    <h2>3. Settings</h2>
+    <div class="form-grid">
+      <label for="name">Printer name</label>
+      <input type="text" id="name" name="name" value="{{ suggested }}" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,47}"
+        title="letters, digits, - and _ (no spaces)">
+      <label for="description">Description</label>
+      <input type="text" id="description" name="description" value="{{ probe.model[:60] }}" maxlength="80">
+      <label for="location">Location</label>
+      <input type="text" id="location" name="location" value="Office" maxlength="80">
+      <label for="uri">Connection</label>
+      <select id="uri" name="uri" required>
+        {% for u, label in probe.uris %}<option value="{{ u }}">{{ u }} — {{ label }}</option>{% endfor %}
+      </select>
+      <label for="model">Mac/Linux driver</label>
+      <select id="model" name="model" required>
+        {% if probe.ipp %}<option value="everywhere">Driverless (IPP Everywhere) — best for modern printers; needs the IPP connection</option>{% endif %}
+        {% for m, d in models %}<option value="{{ m }}">{{ d }}</option>{% endfor %}
+        <option value="raw">None (raw) — Windows only, Macs cannot use it</option>
+      </select>
+      <label for="accounting">Count pages</label>
+      <label><input type="checkbox" id="accounting" name="accounting" value="1" checked>
+        count pages with the printer's own counter (SNMP){% if not probe.model %} — the printer did not answer SNMP, untick this{% endif %}</label>
+      <label for="counter_oid">Counter OID <small class="muted">(optional)</small></label>
+      <input type="text" id="counter_oid" name="counter_oid" placeholder="empty = total counter (includes copies)">
+    </div>
+    {% if not models and query %}<p class="hint">No server driver matches "{{ query }}". Try fewer words in the search above, or use Driverless.</p>{% endif %}
+  </section>
+
+  <section class="step">
+    <h2>4. Windows driver</h2>
+    <div class="choices">
+      <label><input type="radio" name="windows_mode" value="ipp" checked>
+        <strong>Windows built-in driver (IPP Class Driver)</strong> — nothing to upload. Works when the Mac/Linux driver above
+        is not "raw". Basic settings only (paper, duplex, colour).</label>
+      <label><input type="radio" name="windows_mode" value="smb" {{ 'disabled' if not drivers }}>
+        <strong>Vendor driver</strong> (all printer features):
+        <select name="windows_driver">
+          {% for d in drivers %}<option>{{ d }}</option>{% else %}<option value="">no drivers on the server yet</option>{% endfor %}
+        </select></label>
+      <label><input type="radio" name="windows_mode" value="none"> Not for Windows</label>
+    </div>
+    <p class="hint">Vendor driver not in the list? On a Windows PC: install the printer's driver normally, then run the
+      <a href="{{ url_for('download_driver_upload') }}">driver upload tool</a> (needs a print-admin account),
+      then click <em>Register uploaded drivers</em> below and reload this page.</p>
+  </section>
+
+  <section class="step">
+    <h2>5. Add</h2>
+    <p><button class="btn active">Add printer</button> <small class="muted">takes up to a minute</small></p>
+    <p class="hint">Then on each PC: run <code>check-printers.bat</code> or the Windows setup again
+      (<a href="{{ url_for('pc_setup') }}">PC setup files</a>) — the new printer is included automatically.</p>
+  </section>
+</form>
+
+<form method="post" action="{{ url_for('drivers_register') }}" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="back" value="{{ url_for('printer_add_form', ip=ip) }}">
+  <button>Register uploaded drivers</button>
+</form>
+{% endif %}
+</div>
+{% endblock %}

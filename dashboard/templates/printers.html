@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block head %}<meta http-equiv="refresh" content="30">{% endblock %}
+{% block title %}Printers{% endblock %}
+{% block content %}
+<h1>Printers <small>refreshes every 30 s</small>
+  <a class="btn active right" href="{{ url_for('printer_add_form') }}">+ Add printer</a></h1>
+<table>
+  <thead><tr><th>Queue</th><th>Network</th><th>Alerts (from the printer)</th><th>Supplies</th>
+    <th>Queue state</th><th class="num">Jobs waiting</th><th class="num">Page counter</th><th></th></tr></thead>
+  <tbody>
+  {% for p in rows %}
+    <tr>
+      <td><strong>{{ p.name }}</strong>{% if p.default %} <span class="badge">default</span>{% endif %}
+        <br><small>{{ p.info }}</small><br><small class="muted">{{ p.uri }}</small></td>
+      <td>
+        {% if p.online is none %}<span class="badge">?</span>
+        {% elif p.online %}<span class="badge ok">online</span>
+        {% else %}<span class="badge bad">offline</span>{% endif %}
+      </td>
+      <td>
+        {% if not p.health.reachable %}<span class="badge">no status</span>
+        {% elif not p.health.alerts %}<span class="badge ok">no problems</span>
+        {% else %}{% for text, level in p.health.alerts %}<span class="badge {{ level }}">{{ text }}</span> {% endfor %}{% endif %}
+        {% if p.health.panel %}<br><small>Panel: {{ p.health.panel }}</small>{% endif %}
+      </td>
+      <td>
+        {% for name, pct, note in p.health.supplies %}
+          <small>{{ name }}:</small>
+          {% if pct is not none %}<progress class="{{ 'low' if pct < 15 }}" value="{{ pct }}" max="100">{{ pct }}%</progress> <small>{{ pct }}%</small>
+          {% else %}<small>{{ note }}</small>{% endif %}<br>
+        {% else %}<small class="muted">not reported</small>{% endfor %}
+      </td>
+      <td>
+        <span class="badge {{ 'bad' if p.state == 'stopped' else '' }}">{{ p.state }}</span>
+        {% if not p.accepting %}<span class="badge bad">rejecting jobs</span>{% endif %}
+        {% if p.message %}<br><small>{{ p.message }}</small>{% endif %}
+      </td>
+      <td class="num">{{ p.queued }}</td>
+      <td class="num">{{ '{:,}'.format(p.counter) if p.counter else '-' }}{% if p.counter %}<br><small>{{ p.counter_kind }}</small>{% endif %}</td>
+      <td class="actions"><a class="btn" href="{{ url_for('printer_log', name=p.name) }}">Log</a>
+        {% if p.name in dash_names %}
+        <form method="post" action="{{ url_for('printer_remove', name=p.name) }}" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <label><input type="checkbox" name="confirm" value="yes" required> sure</label>
+          <button class="danger">Remove</button>
+        </form>
+        {% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="hint">A stopped queue can be resumed in CUPS: <code>sudo cupsenable QUEUE</code> or
+  <a href="https://{{ request.host.split(':')[0] }}:631/printers/">CUPS web admin</a>.</p>
+{% endblock %}

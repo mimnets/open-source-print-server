@@ -1,0 +1,229 @@
+#!/usr/bin/python3
+"""CUPS accounting backend wrapper for printsrv.
+
+Device URI form:  acct:/<real-uri>      e.g.  acct:/socket://192.168.1.30:9100
+
+1. Read the printer's life page counter over SNMP (Printer-MIB prtMarkerLifeCount).
+2. Run the real CUPS backend (socket, lpd, ipp ...) with the job.
+3. Wait until the printer is idle and the counter is stable, read it again.
+4. Append "pages = after - before" to /var/log/cups/accounting.log.
+
+CUPS prints one job at a time per queue, so the difference belongs to this job
+(walk-up copies made at the copier during the same seconds would be added too).
+If the printer has no usable counter (Epson L805), method is "none" and the
+dashboard uses the CUPS page_log count instead.
+
+Installed as /usr/lib/cups/backend/acct with mode 0700 so CUPS runs it as root.
+"""
+import datetime
+import os
+import re
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+BACKEND_DIR = "/usr/lib/cups/backend"
+LOG_FILE = "/var/log/cups/accounting.log"
+CONF_FILE = "/etc/vcl-printsrv/server.conf"
+COUNTERS_FILE = "/etc/vcl-printsrv/counters.conf"  # "<queue> <oid>" lines from printers.yaml
+OID_COUNTER = "1.3.6.1.2.1.43.10.2.1.4.1.1"   # prtMarkerLifeCount (total, includes copies)
+NO_CHANGE_GIVE_UP = 120       # a sleeping printer can need >1 min to warm up
+NO_CHANGE_GIVE_UP_BUSY = 45   # ...but do not hold other people's jobs that long
+OID_STATUS = "1.3.6.1.2.1.25.3.5.1.1.1"       # hrPrinterStatus: 3 idle, 4 printing, 5 warmup
+MAX_WAIT = 900          # seconds to wait for the printer to finish
+POLL = 2
+
+
+def info(msg):
+    print(f"INFO: acct: {msg}", file=sys.stderr, flush=True)
+
+
+def community():
+    try:
+        with open(CONF_FILE, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\s*SNMP_COMMUNITY=\"?([^\"\s]+)", line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return "public"
+
+
+def counter_oid(queue):
+    """Printer-only counter for this queue if configured, else the total counter."""
+    try:
+        with open(COUNTERS_FILE, encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == queue and re.fullmatch(r"[0-9.]+", parts[1]):
+                    return parts[1]
+    except OSError:
+        pass
+    return OID_COUNTER
+
+
+def snmp_int(host, oid, comm):
+    try:
+        out = subprocess.run(
+            ["snmpget", "-v1", "-c", comm, "-Oqv", "-t", "2", "-r", "1", host, oid],
+            capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"(-?\d+)\D*$", out)
+    return int(m.group(1)) if m else None
+
+
+def others_waiting(queue):
+    """Number of other jobs waiting on this queue (so we do not block them for long)."""
+    try:
+        out = subprocess.run(["lpstat", "-o", queue], capture_output=True, text=True, timeout=5).stdout
+        return max(0, len(out.splitlines()) - 1)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+
+
+def wait_until_done(host, oid, comm, before, queue):
+    """Return the counter value once the printer has finished this job."""
+    start = time.time()
+    last = before
+    stable_since = time.time()
+    info("waiting for the printer to finish (counting pages)")
+    while time.time() - start < MAX_WAIT:
+        time.sleep(POLL)
+        value = snmp_int(host, oid, comm)
+        status = snmp_int(host, OID_STATUS, comm)
+        if value is None:
+            continue
+        now = time.time()
+        if value != last:
+            last = value
+            stable_since = now
+            continue
+        stable = now - stable_since
+        changed = last != before
+        # Counter never moved: give up sooner when other people's jobs are waiting.
+        give_up = NO_CHANGE_GIVE_UP_BUSY if others_waiting(queue) else NO_CHANGE_GIVE_UP
+        if status in (3, 4, 5):
+            if status == 3 and stable >= 6 and (changed or now - start >= give_up):
+                return last
+        else:  # status not reported (Toshiba says "other"): rely on the counter alone
+            if changed and stable >= 10:
+                return last
+            if not changed and now - start >= give_up:
+                return last
+    info(f"gave up waiting after {MAX_WAIT}s")
+    return last
+
+
+def clean(text):
+    return re.sub(r"[\t\r\n]+", " ", text or "")[:200]
+
+
+def main():
+    argv = sys.argv
+    if len(argv) == 1:
+        return 0                     # device discovery: we offer no devices
+    if len(argv) not in (6, 7):
+        print("Usage: acct job-id user title copies options [file]", file=sys.stderr)
+        return 1
+
+    device_uri = os.environ.get("DEVICE_URI", "")
+    if not device_uri.startswith("acct:/"):
+        print(f"ERROR: acct: bad DEVICE_URI {device_uri!r}", file=sys.stderr)
+        return 4
+    real_uri = device_uri[len("acct:/"):]
+    scheme = real_uri.split(":", 1)[0]
+    backend = os.path.join(BACKEND_DIR, scheme)
+    if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme) or scheme == "acct" or not os.access(backend, os.X_OK):
+        print(f"ERROR: acct: no backend for {real_uri!r}", file=sys.stderr)
+        return 4
+    host = urlsplit(real_uri).hostname
+
+    job_id, user, title, copies = argv[1], argv[2], argv[3], argv[4]
+    comm = community()
+    oid = counter_oid(os.environ.get("PRINTER", ""))
+
+    before = snmp_int(host, oid, comm) if host else None
+    use_counter = before is not None and before > 0
+    info(f"counter {oid} before = {before}")
+
+    env = dict(os.environ, DEVICE_URI=real_uri)
+    fds = tuple(fd for fd in (3, 4) if _fd_open(fd))
+    proc = subprocess.run([real_uri] + argv[1:], executable=backend, env=env, pass_fds=fds)
+    rc = proc.returncode
+
+    if use_counter:
+        after = wait_until_done(host, oid, comm, before, os.environ.get("PRINTER", ""))
+        pages = max(0, after - before)
+        method = "snmp"
+    else:
+        # No printer counter (Epson L805): count the pages of the PDF the client sent
+        # (IPP jobs from Windows/Mac arrive as PDF) and multiply by copies.
+        after = None
+        doc_pages = spooled_pdf_pages(job_id)
+        if doc_pages is not None:
+            pages, method = doc_pages * max(1, _int(copies)), "pdf"
+        else:
+            pages, method = -1, "none"
+    info(f"pages = {pages} ({method})")
+
+    ts = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    line = "\t".join(str(v) for v in [
+        ts, os.environ.get("PRINTER", ""), job_id, clean(user), pages, method,
+        "" if before is None else before, "" if after is None else after,
+        copies, rc, clean(title),
+    ])
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError as e:
+        print(f"WARNING: acct: cannot write {LOG_FILE}: {e}", file=sys.stderr)
+    return rc
+
+
+SPOOL_DIR = "/var/spool/cups"
+
+
+def spooled_pdf_pages(job_id):
+    """Total pages of the PDF document(s) of this job in the CUPS spool, or None."""
+    try:
+        names = sorted(n for n in os.listdir(SPOOL_DIR) if n.startswith(f"d{int(job_id):05d}-"))
+    except (OSError, ValueError):
+        return None
+    total, found = 0, False
+    for name in names:
+        path = os.path.join(SPOOL_DIR, name)
+        try:
+            with open(path, "rb") as f:
+                if f.read(5) != b"%PDF-":
+                    continue
+            out = subprocess.run(["pdfinfo", path], capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        m = re.search(r"^Pages:\s+(\d+)", out, re.M)
+        if m:
+            total += int(m.group(1))
+            found = True
+    return total if found else None
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _fd_open(fd):
+    try:
+        os.fstat(fd)
+        return True
+    except OSError:
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block content %}
+<form method="post" class="login">
+  <h1>Log in</h1>
+  <label>Username <input name="username" autocomplete="username" autofocus required></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button>Log in</button>
+  <p class="hint">Setting up a PC or Mac? <a href="{{ url_for('pc_setup') }}">PC setup files</a> (no login needed)</p>
+</form>
+{% endblock %}

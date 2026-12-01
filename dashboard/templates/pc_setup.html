@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}PC setup{% endblock %}
+{% block content %}
+{% set srv = conf.get('SERVER_NAME', 'printsrv') %}
+<h1>Set up a PC or Mac for printing</h1>
+
+<div class="cards">
+  <section class="card">
+    <h2>Windows</h2>
+    <p><a class="btn active" href="{{ url_for('download_windows') }}">Download Windows setup (ZIP)</a></p>
+    <ol>
+      <li>Open the ZIP and choose <strong>Extract All</strong>.</li>
+      <li>Right-click <code>setup-printers.bat</code> → <strong>Run as administrator</strong>.<br>
+        <small class="muted">If Windows says "Windows protected your PC": <em>More info</em> → <em>Run anyway</em>.</small></li>
+      <li>Wait for the green <strong>SUCCESS</strong>, then print a test page.</li>
+      <li>Sign out and in again: drive <code>S:</code> shows the scan folder.</li>
+    </ol>
+    <p><strong>Already set up? Not sure?</strong> Double-click <code>check-printers.bat</code> (no administrator needed).
+      It shows <span class="badge ok">ALL OK</span> or what is missing, and can run the setup for you.
+      Running the setup again is always safe: it never adds a printer twice.</p>
+    <p><strong>Sign in with a Microsoft/Entra account or a PIN?</strong> The person double-clicks
+      <code>save-login.bat</code> (not as administrator) and types their print username and password once.</p>
+  </section>
+
+  <section class="card">
+    <h2>Mac</h2>
+    <p><a class="btn active" href="{{ url_for('download_mac') }}">Download Mac setup</a></p>
+    <ol>
+      <li>Open <strong>Terminal</strong>.</li>
+      <li>Type <code>sudo bash ~/Downloads/setup-mac.sh</code> and press Enter (asks for the Mac password).</li>
+      <li>Print a test page to Toshiba and Epson.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>Scans</h2>
+    <p>Scanned files: <code>\\{{ srv }}\scan</code> (drive <code>S:</code> after Windows setup),
+      one folder per copier{% if conf.get('SCAN_SUBDIRS') %}: {% for d in conf.SCAN_SUBDIRS.split() %}<code>{{ d }}</code>{{ ', ' if not loop.last }}{% endfor %}{% endif %}.</p>
+  </section>
+</div>
+{% endblock %}

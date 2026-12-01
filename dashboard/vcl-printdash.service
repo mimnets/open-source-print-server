@@ -1,0 +1,25 @@
+[Unit]
+Description=VCL print dashboard
+After=network-online.target cups.service
+Wants=network-online.target
+
+[Service]
+User=printdash
+Group=printdash
+WorkingDirectory=/opt/vcl-printdash
+Environment=VCL_DASH_CONFIG=/etc/vcl-printdash/config.ini
+Environment=VCL_REPO={{REPO}}
+# /var/lib/vcl-printdash: setup checklist state (the only place the dashboard may write)
+StateDirectory=vcl-printdash
+# --timeout: "Add printer" and the network scan can take up to ~3 minutes
+ExecStart=/usr/bin/gunicorn --workers 3 --timeout 200 --bind 0.0.0.0:{{PORT}} \
+  --certfile /etc/vcl-printdash/tls.crt --keyfile /etc/vcl-printdash/tls.key \
+  --access-logfile - app:app
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

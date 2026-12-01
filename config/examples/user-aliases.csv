@@ -1,0 +1,4 @@
+alias,username
+# Map other login names (e.g. a Mac short name) to the office username for reports.
+# Example:
+# jane.doe,jdoe

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% block head %}{% endblock %}
+  <title>{% block title %}Print dashboard{% endblock %} · {{ server_name }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <strong class="brand">{{ (org_name ~ " ") if org_name }}Print</strong>
+  {% if session.user %}
+  <nav>
+    <a href="{{ url_for('jobs') }}" class="{{ 'active' if page == 'jobs' }}">Live jobs</a>
+    <a href="{{ url_for('printers') }}" class="{{ 'active' if page == 'printers' }}">Printers</a>
+    <a href="{{ url_for('usage_report') }}" class="{{ 'active' if page == 'usage' }}">Usage</a>
+    <a href="{{ url_for('users') }}" class="{{ 'active' if page == 'users' }}">Users</a>
+    <a href="{{ url_for('setup') }}" class="{{ 'active' if page == 'setup' }}">Setup</a>
+  </nav>
+  <form method="post" action="{{ url_for('logout') }}" class="logout">
+    <span>{{ session.user }}</span> <button>Log out</button>
+  </form>
+  {% endif %}
+</header>
+<main>
+  {% for cat, msg in get_flashed_messages(with_categories=true) %}
+    <p class="flash {{ cat }}">{{ msg }}</p>
+  {% endfor %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

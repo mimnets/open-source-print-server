@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Setup{% endblock %}
+{% block content %}
+{% set srv = conf.get('SERVER_NAME', 'printsrv') %}
+{% set ip = conf.get('SERVER_IP', '') %}
+<h1>Setup</h1>
+
+<h2 id="checklist">Rollout checklist</h2>
+<table>
+  <thead><tr><th></th><th>Step</th><th>How</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for it in items %}
+    <tr>
+      <td>{% if it.done %}<span class="badge ok">done</span>{% else %}<span class="badge warn">open</span>{% endif %}</td>
+      <td><strong>{{ it.title }}</strong></td>
+      <td>
+        {% if it.key.startswith('scan_') %}
+          See <a href="#scan">Copier scan settings</a>. Done as soon as a scan arrives in its folder.
+        {% elif it.key == 'router' %}
+          In the router, reserve <code>{{ ip }}</code> for MAC <code>{{ mac }}</code> (DHCP reservation / static lease).
+        {% elif it.key == 'pcs' %}
+          On each PC: <a href="{{ url_for('pc_setup') }}">PC setup files</a>. PCs that printed in the last 30 days:
+          {% if pcs %}<br>{% for h, t in pcs %}<span class="badge">{{ h }}</span> {% endfor %}
+          {% else %}<span class="muted">none yet</span>{% endif %}
+        {% elif it.key == 'users' %}
+          Dashboard → <a href="{{ url_for('users') }}">Users</a>: one account per person (their Windows username).
+        {% elif it.key == 'mac' %}
+          On a Mac: <a href="{{ url_for('pc_setup') }}">PC setup files</a> → Mac.
+        {% elif it.key == 'fallback' %}
+          Keep the old print server / scan PC running one week after the PCs are set up, then switch it off.
+        {% elif it.key == 'sudo' %}
+          On {{ server_name }}: <code>sudo rm /etc/sudoers.d/90-setup</code>. Checked automatically.
+        {% elif it.key == 'maxjobtime' %}
+          Forgotten jobs are cancelled after 3 hours (CUPS default). Ask IT if this should be shorter.
+        {% endif %}
+      </td>
+      <td>
+        {% if it.kind == 'manual' %}
+          <form method="post" action="{{ url_for('setup_check', key=it.key) }}" class="inline">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="done" value="{{ '0' if it.done else '1' }}">
+            <button>{{ 'Mark as open' if it.done else 'Mark as done' }}</button>
+          </form>
+          {% if it.done and it.by %}<br><small class="muted">{{ it.by }}, {{ it.at }}</small>{% endif %}
+        {% else %}<small class="muted">automatic</small>{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2 id="scan">Copier scan settings</h2>
+<p>Share <code>\\{{ srv }}\scan</code> (on the server: <code>{{ conf.get('SCAN_DIR', '/srv/scan') }}</code>),
+  account <code>{{ conf.get('SCAN_ACCOUNT', 'scanner') }}</code> — its password can be changed on the
+  <a href="{{ url_for('users') }}">Users</a> page (then update it on both copiers).
+  SMB1 for old copiers:
+  {% if smb1 %}<span class="badge warn">on</span> <small class="muted">needed by the Ricoh MP 2014D</small>
+  {% elif smb1 is none %}<span class="badge">unknown</span>{% else %}<span class="badge ok">off</span>{% endif %}</p>
+<table>
+  <thead><tr><th>Copier folder</th><th>Settings on the copier</th><th>Last scan received</th></tr></thead>
+  <tbody>
+  {% for f in folders %}
+    <tr>
+      <td><strong>{{ f.name }}</strong><br><small class="muted">\\{{ srv }}\scan\{{ f.name }}</small></td>
+      <td>
+        {% if f.name|lower == 'ricoh' %}
+          Web page → Address Book → Folder: Service Name <code>\\{{ srv|upper }}\scan</code> (2 boxes:
+          <code>{{ srv|upper }}</code> and <code>scan</code>), <strong>Directory</strong> <code>{{ f.name }}</code>,
+          user <code>{{ conf.get('SCAN_ACCOUNT', 'scanner') }}</code>.<br>
+          <small class="muted">Do not type <code>scan\{{ f.name }}</code> in the Service Name box — this Ricoh then fails.</small>
+        {% elif f.name|lower == 'toshiba' %}
+          Web page → Save as file → remote destination: protocol SMB, server <code>{{ ip }}</code>,
+          share <code>scan</code>, folder <code>{{ f.name }}</code>, user <code>{{ conf.get('SCAN_ACCOUNT', 'scanner') }}</code>.
+        {% else %}
+          SMB, server <code>{{ ip }}</code>, share <code>scan</code>, folder <code>{{ f.name }}</code>,
+          user <code>{{ conf.get('SCAN_ACCOUNT', 'scanner') }}</code>.
+        {% endif %}
+      </td>
+      <td>{% if f.latest %}{{ f.latest[1].strftime('%d %b %Y %H:%M') }}<br><small class="muted">{{ f.latest[0] }}</small>
+        {% else %}<span class="badge warn">nothing yet</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>PC setup</h2>
+<p>Downloads and instructions for staff: <a href="{{ url_for('pc_setup') }}">{{ request.host_url }}pc-setup</a>
+  (works without a login, the files contain no passwords). Windows setup also maps drive <code>S:</code> to the scan folder.</p>
+{% endblock %}
