@@ -538,7 +538,8 @@ BRAND_HINTS = [
      "RAW / LPD / IPP Print Settings → On."),
     (r"kyocera|utax|triumph", "Kyocera (Command Center): Network Settings → Protocol → Raw Port, LPD, IPP → On, "
      "then restart the printer."),
-    (r"toshiba|e-studio", "Toshiba (TopAccess): Administration → Setup → Network → Raw TCP, LPD, IPP → Enable."),
+    (r"toshiba|e-studio", "Toshiba (TopAccess): Administration → Setup → Print Service → Enable Raw TCP, LPD, IPP → Save. "
+     "Printer goes offline when idle? Administration → Setup → General → Energy Save: raise Sleep Mode."),
     (r"sharp", "Sharp: System Settings → Network Settings → Print Port Settings → RAW, LPD, IPP → Enable."),
     (r"konica|bizhub|develop", "Konica Minolta (Web Connection): Network → TCP/IP Setting → RAW Port, LPD, "
      "IPP → ON."),
@@ -562,14 +563,25 @@ def diagnose_printer(ip, states, model):
             "network as this server, with subnet mask 255.255.255.0 and the office router as gateway.",
             "Then click Check this printer again."]}
     server_ip = server_conf().get("SERVER_IP", "") or "this server's IP"
+    if not web and not model:
+        # No web page, no SNMP, no printing port: almost always a PC, phone, camera, NAS... not a printer.
+        return {"title": f"The device at {ip} does not look like a printer.", "web": None, "steps": [
+            "It answers on the network, but has no printer web page, does not report a printer model and "
+            "refuses printing. It is probably a PC, phone, camera or other device.",
+            "Check the IP on the printer's own panel (Menu → Network / TCP-IP) and type that IP above.",
+            "If it really is this printer: switch on its web page (HTTP), SNMP and RAW / Port 9100 on the "
+            "printer's panel, then click Check this printer again."]}
     if states.get(631) == "open":
         title = f"The printer at {ip} has its IPP port open, but did not answer a print request."
         steps = [hint or "On the printer's web page, switch on IPP printing, and RAW / Port 9100 as well.",
                  "Restart the printer after changing network settings."]
     elif any(states.get(p) == "refused" for p in PRINTER_PORTS):
-        title = f"The printer at {ip} is on the network, but its printing protocols are switched off."
-        steps = [hint or "On the printer's web page (log in as admin), find the network protocol settings and "
-                 "switch on RAW / Port 9100 (also called \"Direct printing\" or \"Raw TCP\"), and LPD or IPP."]
+        title = (f"The printer at {ip} is on the network, but refuses printing: its printing protocols are "
+                 "switched off, or it is in deep sleep and did not wake up.")
+        steps = ["Press any button on the printer's panel to wake it, then click Check this printer again.",
+                 hint or "Still refused? On the printer's web page (log in as admin), find the network protocol "
+                 "settings and switch on RAW / Port 9100 (also called \"Direct printing\" or \"Raw TCP\"), "
+                 "and LPD or IPP."]
     else:
         title = (f"The printer at {ip} is on the network, but it does not let this server print "
                  "(the printing ports do not answer at all).")
@@ -587,8 +599,21 @@ def probe_printer(ip):
         model_f = pool.submit(_snmp_descr, ip)
         states = dict(zip(all_ports, pool.map(lambda p: _port_state(ip, p), all_ports)))
         model = model_f.result()
+    woke = False
+    if not any(states[p] == "open" for p in PRINTER_PORTS) and \
+            (any(states[p] == "refused" for p in PRINTER_PORTS) or states[80] == "open" or model):
+        # Copiers in deep sleep answer the web page / SNMP but refuse printing until woken;
+        # SNMP wakes them. Poke and re-check for up to ~30 s.
+        for _ in range(6):
+            _snmp_descr(ip)
+            time.sleep(5)
+            states.update({p: _port_state(ip, p) for p in PRINTER_PORTS})
+            if any(states[p] == "open" for p in PRINTER_PORTS):
+                woke = True
+                model = model or _snmp_descr(ip)
+                break
     ports = [p for p in PRINTER_PORTS if states[p] == "open"]
-    info = {"ip": ip, "ports": ports, "model": model, "uris": [], "states": states}
+    info = {"ip": ip, "ports": ports, "model": model, "uris": [], "states": states, "woke": woke}
     if 631 in ports:
         uri = _ipp_uri(ip)
         if uri:

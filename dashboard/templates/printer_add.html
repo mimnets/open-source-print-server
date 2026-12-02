@@ -54,6 +54,9 @@
   <h2>2. Driver for Mac / Linux (on the server)</h2>
   <p>Printer <strong>{{ probe.ip }}</strong>: {{ probe.model or 'model not reported' }} —
     ports {% for p in probe.ports %}<code>{{ p }}</code> {% endfor %}</p>
+  {% if probe.woke %}<p class="hint">This printer was asleep and refused printing until the server woke it.
+    The server wakes it automatically before every job, so it will not show "offline". Tip: a longer
+    Sleep Mode time on the printer makes the first page come out faster.</p>{% endif %}
   <form method="get" action="{{ url_for('printer_add_form') }}" class="range">
     <input type="hidden" name="ip" value="{{ ip }}">
     <label>Search drivers <input name="q" value="{{ query }}" placeholder="e.g. Kyocera 2040"></label>

@@ -118,6 +118,43 @@ def wait_until_done(host, oid, comm, before, queue):
     return last
 
 
+WAKE_MAX = 90           # seconds to wait for a sleeping printer to accept the job
+
+
+def wake_printer(host, real_uri, comm):
+    """Copiers in deep sleep (e.g. Toshiba e-STUDIO, Sleep Mode) answer ping/SNMP but refuse
+    print connections until woken; SNMP is one of the protocols that wakes them. Poke it and
+    wait until the print port accepts, so the job does not fail with "connection refused"."""
+    import socket
+    parts = urlsplit(real_uri)
+    port = parts.port or {"socket": 9100, "lpd": 515, "ipp": 631, "ipps": 631,
+                          "http": 80, "https": 443}.get(parts.scheme)
+    if not port:
+        return
+
+    def accepts():
+        try:
+            with socket.create_connection((host, port), timeout=3):
+                return True
+        except OSError:
+            return False
+
+    if accepts():
+        return
+    info(f"{host}:{port} not accepting (printer asleep?) - waking it via SNMP")
+    print("STATE: +connecting-to-device", file=sys.stderr, flush=True)
+    deadline = time.monotonic() + WAKE_MAX
+    while time.monotonic() < deadline:
+        snmp_int(host, OID_STATUS, comm)          # the wake-up packet
+        time.sleep(3)
+        if accepts():
+            info(f"{host}:{port} awake after {WAKE_MAX - int(deadline - time.monotonic())} s")
+            break
+    else:
+        info(f"{host}:{port} still not accepting after {WAKE_MAX} s; the backend will retry")
+    print("STATE: -connecting-to-device", file=sys.stderr, flush=True)
+
+
 def clean(text):
     return re.sub(r"[\t\r\n]+", " ", text or "")[:200]
 
@@ -146,6 +183,8 @@ def main():
     comm = community()
     oid = counter_oid(os.environ.get("PRINTER", ""))
 
+    if host:
+        wake_printer(host, real_uri, comm)
     before = snmp_int(host, oid, comm) if host else None
     use_counter = before is not None and before > 0
     info(f"counter {oid} before = {before}")
