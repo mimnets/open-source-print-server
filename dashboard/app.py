@@ -95,6 +95,10 @@ def reachable(device_uri):
     try:
         with socket.create_connection((parts.hostname, port), timeout=1.5):
             return True
+    except ConnectionRefusedError:
+        # The device is there but refuses the print port: a copier in deep sleep (it is woken
+        # automatically before each job, see server/cups/acct) - not offline.
+        return "asleep"
     except OSError:
         return False
 

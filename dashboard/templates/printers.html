@@ -14,6 +14,8 @@
         <br><small>{{ p.info }}</small><br><small class="muted">{{ p.uri }}</small></td>
       <td>
         {% if p.online is none %}<span class="badge">?</span>
+        {% elif p.online == "asleep" %}<span class="badge warn" title="Energy saving. The server wakes it before each job.">asleep</span>
+          <br><small class="muted">wakes up for print jobs</small>
         {% elif p.online %}<span class="badge ok">online</span>
         {% else %}<span class="badge bad">offline</span>{% endif %}
       </td>

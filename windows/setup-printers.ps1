@@ -141,7 +141,7 @@ if ($Remove) {
   if ($ScanDrive) {
     $map = Get-ItemProperty -Path "HKCU:\Network\$ScanDrive" -ErrorAction SilentlyContinue
     if ($map -and $map.RemotePath -match '\\scan$') {
-      & net.exe use "${ScanDrive}:" /delete /y 2>$null | Out-Null
+      & cmd.exe /c "net use ${ScanDrive}: /delete /y >nul 2>&1"
       Remove-Item -Path "HKCU:\Network\$ScanDrive" -Recurse -ErrorAction SilentlyContinue
       Say-OK "removed drive ${ScanDrive}: for this user"
     }
@@ -203,10 +203,11 @@ if ($User) {
 # same username + password as on printsrv, or a saved login (Microsoft account / PIN users).
 # Test it now and, if needed, ask once and save it - instead of failing at "Checking each printer".
 function Test-ServerLogin {
-  & net.exe use "\\$target\IPC$" /delete /y 2>$null | Out-Null
-  & net.exe use "\\$target\IPC$" 2>$null | Out-Null
+  # via cmd: in Windows PowerShell 5.1 a native command's error text + "Stop" would end the script
+  & cmd.exe /c "net use \\$target\IPC$ /delete /y >nul 2>&1"
+  & cmd.exe /c "net use \\$target\IPC$ >nul 2>&1"
   $okLogin = ($LASTEXITCODE -eq 0)
-  & net.exe use "\\$target\IPC$" /delete /y 2>$null | Out-Null
+  & cmd.exe /c "net use \\$target\IPC$ /delete /y >nul 2>&1"
   return $okLogin
 }
 Say-Step "Login to $Server for Windows user $env:USERNAME"
