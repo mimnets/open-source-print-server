@@ -70,6 +70,20 @@ if (-not $Queues -and -not $IppQueues) {
   exit 1
 }
 
+# A click into the window (QuickEdit) pauses the script until a key is pressed - it then
+# looks "stuck". Switch QuickEdit off for this window only.
+try {
+  Add-Type -Namespace PrintSrv -Name Console -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int h);
+[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);
+'@
+  $hIn = [PrintSrv.Console]::GetStdHandle(-10); $mode = 0
+  if ([PrintSrv.Console]::GetConsoleMode($hIn, [ref]$mode)) {
+    [void][PrintSrv.Console]::SetConsoleMode($hIn, ($mode -band (-bnot 0x40)) -bor 0x80)
+  }
+} catch { }
+
 $ErrorActionPreference = "Stop"
 $LogDir = "C:\ProgramData\VCL-Printers"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
@@ -184,6 +198,42 @@ if ($User) {
   $Pass = $null
 }
 
+# --- Login to the server ------------------------------------------------------
+# Printing works without a password prompt only if this Windows user can log in to printsrv:
+# same username + password as on printsrv, or a saved login (Microsoft account / PIN users).
+# Test it now and, if needed, ask once and save it - instead of failing at "Checking each printer".
+function Test-ServerLogin {
+  & net.exe use "\\$target\IPC$" /delete /y 2>$null | Out-Null
+  & net.exe use "\\$target\IPC$" 2>$null | Out-Null
+  $okLogin = ($LASTEXITCODE -eq 0)
+  & net.exe use "\\$target\IPC$" /delete /y 2>$null | Out-Null
+  return $okLogin
+}
+Say-Step "Login to $Server for Windows user $env:USERNAME"
+if (Test-ServerLogin) {
+  Say-OK "this Windows user can log in to $Server"
+} else {
+  Write-Host "  This Windows user has no login on $Server yet." -ForegroundColor Yellow
+  Write-Host "  Type the username and password made on the dashboard (Users page) for this person." -ForegroundColor Yellow
+  for ($try = 1; $try -le 3; $try++) {
+    $u = (Read-Host "  printsrv username").Trim()
+    if (-not $u) { continue }
+    $sec = Read-Host "  password (not shown)" -AsSecureString
+    $p = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+    foreach ($h in @($Server, $ServerIP) | Select-Object -Unique) {
+      & cmdkey.exe /add:$h /user:"$Server\$u" /pass:$p | Out-Null
+    }
+    $p = $null
+    if (Test-ServerLogin) { Say-OK "login saved for $u - Windows will not ask again"; break }
+    Write-Host "  Wrong username or password, try again." -ForegroundColor Red
+    foreach ($h in @($Server, $ServerIP) | Select-Object -Unique) { & cmdkey.exe /delete:$h | Out-Null }
+  }
+  if (-not (Test-ServerLogin)) {
+    Say-Fail "no working login for $Server. Add this person on the dashboard (Users), then run setup again."
+    Stop-Transcript | Out-Null; exit 1
+  }
+}
+
 # --- Point and Print policy -----------------------------------------------
 Say-Step "Point and Print policy (drivers only from $Server)"
 $pp = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"
@@ -246,8 +296,22 @@ foreach ($q in $Queues) {
 foreach ($q in $IppQueues) {
   $name = "$q (printsrv)"
   $url  = "http://$target`:631/printers/$q"
+  Write-Host "  ...   adding $name (Windows driver, can take up to a minute)"
   try {
-    if (-not (Get-Printer -Name $name -ErrorAction SilentlyContinue)) { Add-Printer -Name $name -IppURL $url }
+    if (-not (Get-Printer -Name $name -ErrorAction SilentlyContinue)) {
+      try { Add-Printer -Name $name -IppURL $url }
+      catch {
+        # "already exists": an earlier run was still adding it, or Windows added it under another
+        # name (same IPP address). Wait for it / give it our name instead of failing.
+        Start-Sleep -Seconds 5
+        if (-not (Get-Printer -Name $name -ErrorAction SilentlyContinue)) {
+          $same = Get-Printer -ErrorAction SilentlyContinue |
+            Where-Object { $_.PortName -eq $url -or $_.PortName -like "*/printers/$q" } | Select-Object -First 1
+          if ($same) { Rename-Printer -Name $same.Name -NewName $name; Say-Warn "renamed '$($same.Name)' to '$name'" }
+          else { throw }
+        }
+      }
+    }
     $p = Get-Printer -Name $name
     Say-OK "$name  ($url, driver: $($p.DriverName))"
   } catch {
