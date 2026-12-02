@@ -111,8 +111,7 @@ ping printsrv
 
 GitHub-এ পরিবর্তন push হওয়ার পর, সার্ভারে:
 ```bash
-sudo git -C /opt/printsrv pull
-sudo /opt/printsrv/server/install.sh
+sudo /opt/printsrv/server/update.sh
 ```
 ল্যাপটপে (শুধু Windows ফাইল বদলালে): ZIP আবার ডাউনলোড করে `setup-printers.bat` আবার
 admin হিসেবে চালান।

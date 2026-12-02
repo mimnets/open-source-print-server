@@ -159,9 +159,10 @@ running for about a week as a fallback, then switch it off.
 
 Installed with git (3A):
 ```bash
-sudo git -C /opt/printsrv pull
-sudo /opt/printsrv/server/install.sh
+sudo /opt/printsrv/server/update.sh
 ```
+(It does `git pull` and runs install.sh. Older installs without update.sh: run
+`sudo git -C /opt/printsrv pull` once first.)
 Installed from a package (3B): copy the new `.tar.gz` like in step 3B and extract it over the old
 folder, then run `sudo /opt/printsrv/server/install.sh` again.
 
@@ -203,7 +204,7 @@ Samba `/var/log/samba/`, user/printer changes `journalctl -o cat | grep useradm:
 ড্যাশবোর্ড `https://printsrv:8631` থেকে প্রিন্টার যোগ করুন (Printers → + Add printer), কর্মীদের
 অ্যাকাউন্ট বানান (Users), আর প্রতিটা PC-তে `https://printsrv:8631/pc-setup` থেকে ZIP ডাউনলোড করে
 `setup-printers.bat` "Run as administrator" দিয়ে চালান। পরে আপডেট করতে:
-`sudo git -C /opt/printsrv pull` তারপর আবার `sudo /opt/printsrv/server/install.sh`।
+`sudo /opt/printsrv/server/update.sh` (একটাই কমান্ড)।
 
 ---
 

@@ -111,8 +111,7 @@ ping printsrv
 
 After changes are pushed to GitHub, on the server:
 ```bash
-sudo git -C /opt/printsrv pull
-sudo /opt/printsrv/server/install.sh
+sudo /opt/printsrv/server/update.sh
 ```
 On the laptop (only if Windows files changed): download the ZIP again and re-run
 `setup-printers.bat` as administrator.

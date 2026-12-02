@@ -19,7 +19,8 @@
     <thead><tr><th>IP</th><th>Model (from the printer)</th><th></th></tr></thead>
     <tbody>
     {% for d in found %}
-      <tr><td>{{ d.ip }}</td><td>{{ d.model or '?' }}</td>
+      <tr><td>{{ d.ip }}</td><td>{{ d.model or '?' }}
+          {% if not d.printing %}<br><small class="muted">printing is switched off on this printer — click Use this to see how to fix it</small>{% endif %}</td>
         <td>{% if d.queue %}<span class="badge">already added: {{ d.queue }}</span>
           {% else %}<a class="btn" href="{{ url_for('printer_add_form', ip=d.ip) }}">Use this</a>{% endif %}</td></tr>
     {% else %}
@@ -29,6 +30,24 @@
   </table>
   {% endif %}
 </section>
+
+{% if probe and probe.diag %}
+<section class="step diag">
+  <h2>{{ probe.diag.title }}</h2>
+  {% if probe.model %}<p>Printer reports: <strong>{{ probe.model }}</strong></p>{% endif %}
+  <ol>
+    {% if probe.diag.web %}<li>Open the printer's web page: <a href="{{ probe.diag.web }}" target="_blank" rel="noopener">{{ probe.diag.web }}</a></li>{% endif %}
+    {% for s in probe.diag.steps %}<li>{{ s }}</li>{% endfor %}
+  </ol>
+  <form method="get" action="{{ url_for('printer_add_form') }}">
+    <input type="hidden" name="ip" value="{{ ip }}">
+    <button class="btn active">Check this printer again</button>
+  </form>
+  <p class="hint">What the server saw:
+    {% for p, s in probe.states.items() %}<code>{{ p }}: {{ s }}</code> {% endfor %}
+    (open = answers, refused = switched off, none = no answer)</p>
+</section>
+{% endif %}
 
 {% if probe and probe.ports %}
 <section class="step">

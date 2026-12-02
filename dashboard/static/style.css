@@ -65,3 +65,5 @@ td.actions form + form { margin-left: 8px; }
 .choices label { display: block; }
 .form-grid { display: grid; grid-template-columns: 180px 1fr; gap: 8px 12px; align-items: center; }
 .form-grid input[type=text], .form-grid select { font: inherit; padding: 5px 7px; width: 100%; max-width: 520px; }
+.diag { border-left: 4px solid #d9822b; background: #fff6ec; }
+.diag ol { margin: 8px 0 12px 20px; } .diag li { margin: 4px 0; }

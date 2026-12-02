@@ -476,31 +476,142 @@ def _snmp_descr(ip):
     return ""
 
 
-def _ipp_path(ip):
-    """First IPP path the printer answers on (for driverless printing), or None."""
-    for path in ("/ipp/print", "/ipp", "/ipp/printer", "/"):
+WEB_PORTS = (80, 443)
+OID_DEVICE_TYPE = "1.3.6.1.2.1.25.3.2.1.2.1"      # hrDeviceType of device 1
+HR_DEVICE_PRINTER = "1.3.6.1.2.1.25.3.1.5"         # ... is "printer"
+PRINTER_BRANDS = re.compile(r"ricoh|aficio|canon|kyocera|toshiba|e-studio|sharp|konica|bizhub|xerox|"
+                            r"brother|epson|lexmark|oki|samsung|hp |hewlett|laserjet|officejet|pantum|"
+                            r"develop|nashuatec|gestetner|lanier|savin|olivetti|triumph|utax", re.I)
+
+
+def _port_state(ip, port, timeout=1.5):
+    """'open'; 'refused' (device there, nothing listening = switched off); 'none' (no answer)."""
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return "open"
+    except ConnectionRefusedError:
+        return "refused"
+    except OSError:
+        return "none"
+
+
+def _host_alive(ip):
+    """Something answers at this IP: ping, or (ping blocked) its MAC address is known on the LAN."""
+    try:
+        if subprocess.run(["ping", "-c", "1", "-W", "1", ip], capture_output=True, timeout=4).returncode == 0:
+            return True
+        out = subprocess.run(["ip", "neigh", "show", ip], capture_output=True, text=True, timeout=4).stdout
+        return "lladdr" in out
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _is_printer_snmp(ip):
+    try:
+        out = subprocess.run(["snmpget", "-v1", "-c", SNMP_COMMUNITY, "-Oqvn", "-t", "1", "-r", "0", ip,
+                              OID_DEVICE_TYPE], capture_output=True, text=True, timeout=4).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out.endswith(HR_DEVICE_PRINTER)
+
+
+def _ipp_uri(ip, scheme="ipp", port=631, paths=("/ipp/print", "/ipp", "/ipp/printer", "/")):
+    """First IPP address the printer answers on (for driverless printing), or None."""
+    for path in paths:
+        uri = f"{scheme}://{ip}:{port}{path}"
         try:
-            r = subprocess.run(["ipptool", "-q", "-T", "3", f"ipp://{ip}:631{path}", "get-printer-attributes.test"],
+            r = subprocess.run(["ipptool", "-q", "-T", "3", uri, "get-printer-attributes.test"],
                                capture_output=True, timeout=8)
-            if r.returncode == 0:
-                return path
         except (OSError, subprocess.TimeoutExpired):
             return None
+        if r.returncode == 0:
+            return uri
     return None
 
 
+# Where the printing protocols are switched on, per brand (shown when a printer does not answer)
+BRAND_HINTS = [
+    (r"ricoh|aficio|nashuatec|gestetner|lanier|savin",
+     "Ricoh (Web Image Monitor): log in as admin → Device Management → Configuration → "
+     "Network Security (or Network → Interface) → set RAW Printing (port 9100), LPR and IPP to Enable → OK."),
+    (r"canon", "Canon (Remote UI): Settings/Registration → Network Settings → TCP/IP Settings → "
+     "RAW / LPD / IPP Print Settings → On."),
+    (r"kyocera|utax|triumph", "Kyocera (Command Center): Network Settings → Protocol → Raw Port, LPD, IPP → On, "
+     "then restart the printer."),
+    (r"toshiba|e-studio", "Toshiba (TopAccess): Administration → Setup → Network → Raw TCP, LPD, IPP → Enable."),
+    (r"sharp", "Sharp: System Settings → Network Settings → Print Port Settings → RAW, LPD, IPP → Enable."),
+    (r"konica|bizhub|develop", "Konica Minolta (Web Connection): Network → TCP/IP Setting → RAW Port, LPD, "
+     "IPP → ON."),
+    (r"hp |hewlett|laserjet|officejet", "HP (Embedded Web Server): Networking → Advanced / Protocols → "
+     "enable 9100 Printing, LPD and IPP."),
+    (r"brother", "Brother: Network → Network → Protocol → tick Raw Port, LPD, IPP → Submit."),
+    (r"epson", "Epson (Web Config): Network Settings → Protocol → enable RAW (Port 9100), LPR, IPP."),
+    (r"xerox", "Xerox: Properties → Connectivity → Protocols → enable Raw TCP/IP (port 9100), LPR, IPP."),
+]
+
+
+def diagnose_printer(ip, states, model):
+    """Plain-language reason why nothing printable answers at ip, and what to do."""
+    web = next((f"{'https' if p == 443 else 'http'}://{ip}" for p in WEB_PORTS if states.get(p) == "open"), None)
+    alive = web is not None or any(s == "refused" for s in states.values()) or _host_alive(ip)
+    hint = next((text for pat, text in BRAND_HINTS if re.search(pat, model or "", re.I)), None)
+    if not alive:
+        return {"title": f"Nothing answers at {ip}.", "web": None, "steps": [
+            "Is the printer switched on and its network cable plugged in?",
+            "Check the IP on the printer's own panel (network / TCP-IP settings). It must be in the same "
+            "network as this server, with subnet mask 255.255.255.0 and the office router as gateway.",
+            "Then click Check this printer again."]}
+    server_ip = server_conf().get("SERVER_IP", "") or "this server's IP"
+    if states.get(631) == "open":
+        title = f"The printer at {ip} has its IPP port open, but did not answer a print request."
+        steps = [hint or "On the printer's web page, switch on IPP printing, and RAW / Port 9100 as well.",
+                 "Restart the printer after changing network settings."]
+    elif any(states.get(p) == "refused" for p in PRINTER_PORTS):
+        title = f"The printer at {ip} is on the network, but its printing protocols are switched off."
+        steps = [hint or "On the printer's web page (log in as admin), find the network protocol settings and "
+                 "switch on RAW / Port 9100 (also called \"Direct printing\" or \"Raw TCP\"), and LPD or IPP."]
+    else:
+        title = (f"The printer at {ip} is on the network, but it does not let this server print "
+                 "(the printing ports do not answer at all).")
+        steps = ["The printer probably has an IP access list / IP filter: on its web page, allow "
+                 f"{server_ip} (this server), or switch the filter off.",
+                 hint or "Also check that RAW / Port 9100, LPD or IPP are switched on."]
+    steps.append("Then click Check this printer again — nothing else to do here.")
+    return {"title": title, "web": web, "steps": steps}
+
+
 def probe_printer(ip):
-    ports = [p for p in PRINTER_PORTS if _port_open(ip, p, 1.5)]
-    info = {"ip": ip, "ports": ports, "model": _snmp_descr(ip), "uris": []}
+    from concurrent.futures import ThreadPoolExecutor
+    all_ports = PRINTER_PORTS + WEB_PORTS
+    with ThreadPoolExecutor(max_workers=len(all_ports) + 1) as pool:
+        model_f = pool.submit(_snmp_descr, ip)
+        states = dict(zip(all_ports, pool.map(lambda p: _port_state(ip, p), all_ports)))
+        model = model_f.result()
+    ports = [p for p in PRINTER_PORTS if states[p] == "open"]
+    info = {"ip": ip, "ports": ports, "model": model, "uris": [], "states": states}
     if 631 in ports:
-        path = _ipp_path(ip)
-        if path:
-            info["ipp"] = f"ipp://{ip}:631{path}" if path != "/" else f"ipp://{ip}:631/"
-            info["uris"].append((info["ipp"], "IPP — needed for driverless printing"))
+        uri = _ipp_uri(ip)
+        if uri:
+            info["ipp"] = uri
+            info["uris"].append((uri, "IPP — needed for driverless printing"))
     if 9100 in ports:
         info["uris"].insert(0, (f"socket://{ip}:9100", "Raw port 9100 — most reliable (recommended)"))
     if 515 in ports:
         info["uris"].append((f"lpd://{ip}/lp", "LPD"))
+    if not info["uris"]:
+        # Printing ports off: many printers also accept IPP on their web port. Use that if it works.
+        for port, scheme in ((80, "ipp"), (443, "ipps")):
+            if states[port] == "open":
+                uri = _ipp_uri(ip, scheme, port, paths=("/ipp/print", "/ipp", "/ipp/printer"))
+                if uri:
+                    info["ipp"] = uri
+                    info["ports"] = ports + [port]
+                    info["uris"].append((uri, f"IPP over the printer's web port {port} "
+                                         "(found automatically; 9100/631 are switched off on the printer)"))
+                    break
+    if not info["uris"]:
+        info["ports"] = []
+        info["diag"] = diagnose_printer(ip, states, model)
     return info
 
 
@@ -511,18 +622,25 @@ def scan_network(cidr_ip):
     hosts = [f"{base}.{i}" for i in range(1, 255) if f"{base}.{i}" != cidr_ip]   # not printsrv itself
 
     def check(ip):
-        return ip if any(_port_open(ip, p, 0.5) for p in (9100, 631, 515)) else None
+        if any(_port_open(ip, p, 0.5) for p in PRINTER_PORTS):
+            return ip, True
+        # Printing switched off, but a web page: list it when it says it is a printer.
+        if any(_port_open(ip, p, 0.5) for p in WEB_PORTS) and \
+                (_is_printer_snmp(ip) or PRINTER_BRANDS.search(_snmp_descr(ip))):
+            return ip, False
+        return None
 
     with ThreadPoolExecutor(max_workers=64) as pool:
-        found = [ip for ip in pool.map(check, hosts) if ip]
+        found = [r for r in pool.map(check, hosts) if r]
     with ThreadPoolExecutor(max_workers=16) as pool:
-        models = list(pool.map(_snmp_descr, found))
+        models = list(pool.map(_snmp_descr, [ip for ip, _ in found]))
     in_use = {}
     for name, a in conn().getPrinters().items():
         h = urlsplit(real_uri(a.get("device-uri", ""))).hostname
         if h:
             in_use[h] = name
-    return [{"ip": ip, "model": m, "queue": in_use.get(ip)} for ip, m in zip(found, models)]
+    return [{"ip": ip, "model": m, "queue": in_use.get(ip), "printing": printing}
+            for (ip, printing), m in zip(found, models)]
 
 
 def model_query(descr):
@@ -544,9 +662,7 @@ def printer_add_form():
             flash("Type an IP address like 192.168.1.30", "error")
             ip = ""
         else:
-            probe = probe_printer(ip)
-            if not probe["ports"]:
-                flash(f"No printer answers on {ip} (ports 9100, 631, 515). Is it switched on and on the network?", "error")
+            probe = probe_printer(ip)   # no printing port: probe["diag"] explains why (template)
     query = request.args.get("q", "") or (model_query(probe["model"]) if probe else "")
     models = useradm("models", timeout=90, query=query).get("models", []) if query else []
     drivers = useradm("windrivers").get("drivers", []) if probe else []

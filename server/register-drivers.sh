@@ -19,7 +19,7 @@ PRINTDOLLAR=/var/lib/samba/printers
 MANIFESTS=$PRINTDOLLAR/vcl-manifests
 shopt -s nullglob
 files=("$MANIFESTS"/*.txt)
-[[ $REGISTER == 0 ]] || ((${#files[@]})) || die "No manifests in $MANIFESTS — run windows/export-drivers.ps1 first"
+[[ $REGISTER == 0 ]] || ((${#files[@]})) || die "No uploaded Windows drivers yet. Not needed for 'Windows built-in driver (IPP Class Driver)'. For a vendor driver: on a Windows PC with that driver installed, run the driver upload tool (Add printer page) first, then click Register uploaded drivers. (Looked in $MANIFESTS)"
 
 # --- temporary admin account ------------------------------------------------
 TMPUSER=vcl-drvsetup
