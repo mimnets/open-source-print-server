@@ -37,4 +37,4 @@ for d in etc/cups etc/samba var/lib/samba/printers etc/vcl-printdash etc/vcl-pri
 done
 systemctl start cups smbd nmbd vcl-printdash
 ok "restored; services restarted"
-lpstat -v | sed 's/^/  /'
+lpstat -v 2>/dev/null | sed 's/^/  /' || echo "  (no printers)"

@@ -39,6 +39,23 @@ if [[ ! -f $CONF_DIR/server.conf ]]; then
   exit 0
 fi
 load_conf
+
+# Catch a server.conf that was not edited (or not saved) before anything is changed:
+# a wrong LAN_CIDR would make the firewall lock out SSH and the PCs.
+step "0/9 Check config ($CONF_DIR/server.conf)"
+[[ -n ${SERVER_NAME:-} && -n ${SERVER_IP:-} && -n ${LAN_CIDR:-} ]] \
+  || die "SERVER_NAME, SERVER_IP and LAN_CIDR must be set in $CONF_DIR/server.conf"
+ip -4 -o addr show | awk '{ split($4, a, "/"); print a[1] }' | grep -qxF "$SERVER_IP" \
+  || die "SERVER_IP=$SERVER_IP is not an address of this server (it has: $(ip -4 -o addr show scope global | awk '{print $4}' | xargs)). Edit $CONF_DIR/server.conf"
+python3 -c 'import ipaddress, sys; sys.exit(ipaddress.ip_address(sys.argv[1]) not in ipaddress.ip_network(sys.argv[2], strict=False))' \
+  "$SERVER_IP" "$LAN_CIDR" 2>/dev/null \
+  || die "SERVER_IP=$SERVER_IP is not inside LAN_CIDR=$LAN_CIDR. Edit $CONF_DIR/server.conf"
+if [[ "$(hostname -s)" != "$SERVER_NAME" ]]; then
+  warn "this server's hostname is '$(hostname -s)' but SERVER_NAME=$SERVER_NAME. Make them the same:"
+  warn "  sudo hostnamectl set-hostname $SERVER_NAME   (or set SERVER_NAME=$(hostname -s))"
+  ask "Continue anyway?" || die "stopped; fix the name and run again"
+fi
+ok "SERVER_NAME=$SERVER_NAME  SERVER_IP=$SERVER_IP  LAN_CIDR=$LAN_CIDR  SMB1=${ENABLE_SMB1:-no}"
 NETBIOS_NAME="${SERVER_NAME^^}"
 STATE_DIR=/etc/vcl-printsrv
 DASH_DIR=/opt/vcl-printdash
@@ -218,6 +235,15 @@ EOF
   chgrp printdash "$DASH_CONF_DIR/config.ini"; chmod 0640 "$DASH_CONF_DIR/config.ini"
   umask 022
 fi
+# New certificate when there is none, or when SERVER_NAME / SERVER_IP changed since it was made
+if [[ -f $DASH_CONF_DIR/tls.crt ]]; then
+  san=$(openssl x509 -in "$DASH_CONF_DIR/tls.crt" -noout -ext subjectAltName 2>/dev/null || true)
+  if ! grep -q "DNS:${SERVER_NAME}," <<<"$san" || ! grep -q "IP Address:${SERVER_IP}\$" <<<"$san"; then
+    mv -f "$DASH_CONF_DIR/tls.crt" "$DASH_CONF_DIR/tls.crt.old"
+    mv -f "$DASH_CONF_DIR/tls.key" "$DASH_CONF_DIR/tls.key.old" 2>/dev/null || true
+    ok "server name/IP changed: making a new dashboard certificate"
+  fi
+fi
 if [[ ! -f $DASH_CONF_DIR/tls.crt ]]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=${SERVER_NAME}" \
     -addext "subjectAltName=DNS:${SERVER_NAME},DNS:${SERVER_NAME}.local,IP:${SERVER_IP}" \
@@ -272,8 +298,14 @@ fi
 
 # ---------------------------------------------------------------------------
 step "Summary"
-lpstat -v | sed 's/^/  /'
-echo "  default: $(lpstat -d | sed 's/.*: //')"
+# No printers yet is normal on a new server (they are added on the dashboard): lpstat then
+# fails, which must not stop the script here.
+if queues=$(lpstat -v 2>/dev/null) && [[ -n $queues ]]; then
+  sed 's/^/  /' <<<"$queues"
+  echo "  default: $(lpstat -d 2>/dev/null | sed 's/.*: //')"
+else
+  echo "  no printers yet: add them on the dashboard (Printers -> + Add printer)"
+fi
 for s in cups smbd nmbd avahi-daemon vcl-printdash; do
   printf '  %-15s %s\n' "$s" "$(systemctl is-active "$s")"
 done

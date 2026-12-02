@@ -29,7 +29,11 @@ ask() {
   [[ "${ASSUME_YES:-0}" == 1 ]] && return 0
   local reply=""
   # No terminal (e.g. run over plain ssh): answer "no".
-  { read -r -p "  $1 [y/N] " reply </dev/tty; } 2>/dev/null || { echo "  (no terminal: answering no)"; return 1; }
+  # The question is written to the terminal itself, so it is never hidden by a redirect.
+  if ! { exec 9<>/dev/tty; } 2>/dev/null; then echo "  (no terminal: answering no)"; return 1; fi
+  printf '  %s [y/N] ' "$1" >&9
+  read -r reply <&9 || reply=""
+  exec 9>&-
   [[ "$reply" =~ ^[Yy]$ ]]
 }
 
