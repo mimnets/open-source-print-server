@@ -12,6 +12,9 @@ One small Linux server replaces a PaperCut-style print server and a "scan PC":
 
 Everything runs on Ubuntu with standard packages (CUPS, Samba, Python/Flask). No license, no cloud.
 
+Short step-by-step guide (server with `git clone` + one Windows PC):
+[English](Owner/setup-guide/SETUP-GUIDE-EN.md) · [বাংলা](Owner/setup-guide/SETUP-GUIDE-BN.md)
+
 ---
 
 ## 1. What you need
@@ -36,9 +39,19 @@ Only Windows machines in the office? Run the server in a Linux VM on a Windows P
    ```
 3. In the router, reserve the server's IP for its MAC address (`ip link` shows the MAC).
 
-## 3. Copy the project to the server
+## 3. Get the project onto the server
 
-From your PC (the `.tar.gz` you received):
+Log in to the server (`ssh youradmin@SERVER-IP`) and pick **one** of the two ways.
+
+**A — Directly from GitHub (recommended, easy to update later):**
+```bash
+sudo apt update && sudo apt install -y git
+sudo git clone https://github.com/mimnets/open-source-print-server.git /opt/printsrv
+```
+Clone it **with sudo into `/opt/printsrv`**, not into your home folder: the scripts run as root,
+so only root may be able to change them. Use `sudo git ...` for every git command in that folder.
+
+**B — From a `.tar.gz` package** (a server without internet access to GitHub). On your PC:
 ```bash
 scp printsrv-*.tar.gz youradmin@SERVER-IP:/tmp/
 ssh youradmin@SERVER-IP
@@ -144,9 +157,17 @@ running for about a week as a fallback, then switch it off.
 
 ## 11. Updating to a newer version
 
-Copy the new `.tar.gz` like in step 3 and extract it over the old folder, then run
-`sudo /opt/printsrv/server/install.sh` again. Your `config/` files are not in the package, so they
-are kept; printers and users added on the dashboard are kept too.
+Installed with git (3A):
+```bash
+sudo git -C /opt/printsrv pull
+sudo /opt/printsrv/server/install.sh
+```
+Installed from a package (3B): copy the new `.tar.gz` like in step 3B and extract it over the old
+folder, then run `sudo /opt/printsrv/server/install.sh` again.
+
+Either way your `config/` files are kept (they are not in git or in the package), and printers
+and users added on the dashboard are kept too. If `git pull` refuses because of "local changes",
+someone edited a project file on the server: `sudo git -C /opt/printsrv status` shows which one.
 
 ## 12. Backup
 
@@ -174,12 +195,15 @@ Samba `/var/log/samba/`, user/printer changes `journalctl -o cat | grep useradm:
 
 ## বাংলা সারাংশ
 
-এই সার্ভার অফিসের প্রিন্ট সার্ভার আর স্ক্যান PC-র কাজ করে। Ubuntu 24.04-এ প্রজেক্টটা
-`/opt/printsrv`-এ রেখে `sudo /opt/printsrv/server/install.sh` চালান — প্রথমবার শুধু config ফাইল
+এই সার্ভার অফিসের প্রিন্ট সার্ভার আর স্ক্যান PC-র কাজ করে। Ubuntu 24.04-এ প্রজেক্টটা নামান:
+`sudo apt install -y git` তারপর
+`sudo git clone https://github.com/mimnets/open-source-print-server.git /opt/printsrv`, এরপর
+`sudo /opt/printsrv/server/install.sh` চালান — প্রথমবার শুধু config ফাইল
 বানায়; `config/server.conf`-এ সার্ভারের নাম, IP, অফিসের নেটওয়ার্ক লিখে আবার চালান। এরপর
 ড্যাশবোর্ড `https://printsrv:8631` থেকে প্রিন্টার যোগ করুন (Printers → + Add printer), কর্মীদের
 অ্যাকাউন্ট বানান (Users), আর প্রতিটা PC-তে `https://printsrv:8631/pc-setup` থেকে ZIP ডাউনলোড করে
-`setup-printers.bat` "Run as administrator" দিয়ে চালান।
+`setup-printers.bat` "Run as administrator" দিয়ে চালান। পরে আপডেট করতে:
+`sudo git -C /opt/printsrv pull` তারপর আবার `sudo /opt/printsrv/server/install.sh`।
 
 ---
 

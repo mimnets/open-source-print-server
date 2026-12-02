@@ -7,6 +7,12 @@ secrets/
 dashboard/.venv/
 __pycache__/
 *.log
+# Each office's own config (made by install.sh from config/examples/ on the first run).
+# Kept out of git so a server installed with "git clone" can always "git pull".
+/config/server.conf
+/config/printers.yaml
+/config/users.csv
+/config/user-aliases.csv
 # Vendor driver files are downloaded locally, not stored in git
 drivers/
 # Packages made by tools/package-for-office.sh
