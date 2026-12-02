@@ -76,13 +76,24 @@ def full_names():
                 names[p.pw_name] = p.pw_gecos.split(",")[0]
     except (KeyError, ImportError):
         pass
+    for user, full in staff_list():
+        names[user] = full
+    return names
+
+
+def staff_list():
+    """(username, full_name) from users.csv. Skips the header, # comments, empty and odd lines."""
+    people = []
     try:
         with open(os.path.join(CONF_DIR, "users.csv"), encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                names[row["username"].strip().lower()] = row.get("full_name", "").strip()
-    except (OSError, KeyError):
+            for row in csv.reader(f):
+                user = (row[0] if row else "").strip().lower()
+                if not user or user.startswith("#") or user == "username":
+                    continue
+                people.append((user, (row[1] if len(row) > 1 else "").strip()))
+    except (OSError, UnicodeDecodeError, csv.Error):
         pass
-    return names
+    return people
 
 
 def _norm_user(user, aliases):

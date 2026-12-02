@@ -894,15 +894,7 @@ def users():
     existing = {u["username"] for u in accounts}
     names = usage.full_names()
     # People in users.csv without an account yet
-    missing = []
-    try:
-        with open(os.path.join(usage.CONF_DIR, "users.csv"), encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                u = row.get("username", "").strip().lower()
-                if u and not u.startswith("#") and u not in existing:
-                    missing.append((u, row.get("full_name", "").strip()))
-    except OSError:
-        pass
+    missing = [(u, full) for u, full in usage.staff_list() if u not in existing]
     return render_template("users.html", page="users", accounts=accounts, names=names, missing=missing,
                            new_user=request.args.get("new", ""), new_name=request.args.get("name", ""))
 
