@@ -1,0 +1,33 @@
+[package]
+name = "printsrv-setup"
+version = "1.0.0"
+edition = "2021"
+description = "Connects a Windows PC to the printsrv print server"
+publish = false
+
+[dependencies]
+native-windows-gui = "1.0.13"
+native-windows-derive = "1.0.5"
+winreg = "0.52"
+serde_json = "1"
+
+[dependencies.windows-sys]
+version = "0.59"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Printing",
+  "Win32_NetworkManagement_WNet",
+  "Win32_Networking_WinHttp",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Credentials",
+]
+
+[build-dependencies]
+embed-manifest = "1.4"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1

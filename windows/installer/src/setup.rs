@@ -1,0 +1,800 @@
+//! What the setup does. Runs on a worker thread and reports every line to the window
+//! (and to the log file in C:\ProgramData\VCL-Printers).
+//!
+//! Same steps as setup-printers.ps1: clean out an old/unfinished setup, Point and Print policy,
+//! printers for all users, IPP printers with Windows' own driver, default printer, scan drive.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use winreg::enums::*;
+use winreg::RegKey;
+
+use crate::win;
+
+pub const LOG_DIR: &str = r"C:\ProgramData\VCL-Printers";
+
+// ---------------------------------------------------------------- messages to the window
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Step,
+    Ok,
+    Warn,
+    Fail,
+    Info,
+}
+
+pub enum Msg {
+    /// A line for the log of a tab (0 = Set up this PC, 1 = Printer drivers).
+    Line(u8, Kind, String),
+    /// Result of the checks at start (with the printer list, fresh from the server if it answered).
+    Checked(Checks, Option<Config>),
+    /// Login typed in the window was refused: ask again.
+    LoginRefused(String),
+    /// Setup finished; number of problems.
+    Finished(u32),
+    /// Admin tab: logged in to the dashboard; printers (name, text) and drivers on this PC.
+    AdminReady(Vec<(String, String)>, Vec<String>),
+    /// Admin tab: a job ended (true = success).
+    AdminDone(bool),
+}
+
+#[derive(Clone, Default)]
+pub struct Checks {
+    pub ok: bool,          // server found and printers to set up: setup can start
+    pub target: String,    // name or IP used to reach the server
+    pub login_ok: bool,    // this Windows user (or a saved login) works on the server
+    pub unfinished: bool,  // last setup on this PC did not finish
+    pub summary: String,   // "Server ... · Printers ..."
+}
+
+pub struct Reporter {
+    pub pane: u8,
+    tx: Sender<Msg>,
+    notice: native_windows_gui::NoticeSender,
+    log: Option<File>,
+    pub failures: u32,
+}
+
+impl Reporter {
+    pub fn new(tx: Sender<Msg>, notice: native_windows_gui::NoticeSender, log: Option<File>) -> Self {
+        Reporter { pane: 0, tx, notice, log, failures: 0 }
+    }
+    pub fn send(&mut self, m: Msg) {
+        let _ = self.tx.send(m);
+        self.notice.notice();
+    }
+    pub fn line(&mut self, k: Kind, text: impl Into<String>) {
+        let text = text.into();
+        if k == Kind::Fail {
+            self.failures += 1;
+        }
+        if let Some(f) = self.log.as_mut() {
+            let tag = match k { Kind::Step => "==>", Kind::Ok => "OK  ", Kind::Warn => "WARN", Kind::Fail => "FAIL", Kind::Info => "    " };
+            let _ = writeln!(f, "{tag} {text}");
+        }
+        self.send(Msg::Line(self.pane, k, text));
+    }
+    pub fn step(&mut self, t: impl Into<String>) { self.line(Kind::Step, t) }
+    pub fn ok(&mut self, t: impl Into<String>) { self.line(Kind::Ok, t) }
+    pub fn warn(&mut self, t: impl Into<String>) { self.line(Kind::Warn, t) }
+    pub fn fail(&mut self, t: impl Into<String>) { self.line(Kind::Fail, t) }
+    pub fn info(&mut self, t: impl Into<String>) { self.line(Kind::Info, t) }
+}
+
+pub fn open_log() -> Option<File> {
+    fs::create_dir_all(LOG_DIR).ok()?;
+    let ts = local_timestamp();
+    File::create(Path::new(LOG_DIR).join(format!("setup-{ts}.log"))).ok()
+}
+
+pub fn open_admin_log() -> Option<File> {
+    fs::create_dir_all(LOG_DIR).ok()?;
+    File::create(Path::new(LOG_DIR).join(format!("drivers-{}.log", local_timestamp()))).ok()
+}
+
+fn local_timestamp() -> String {
+    // yyyyMMdd-HHmmss without extra crates: ask Windows' clock via the file time of a new file
+    // is overkill; seconds since 1970 are unique and sort correctly too.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("exe-{secs}")
+}
+
+// ---------------------------------------------------------------- configuration (from the ZIP)
+
+#[derive(Clone)]
+pub struct Printer {
+    pub name: String,
+    pub mode: String,   // smb = vendor driver from the server, ipp = Windows' own IPP driver
+    pub default: bool,
+    pub driver: String, // Windows driver on the server (smb), may be empty
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub server: String,
+    pub ip: String,
+    pub port: u16,      // dashboard (HTTPS)
+    pub cert: String,   // SHA-256 of the dashboard certificate (site.ini)
+    pub printers: Vec<Printer>,
+    pub scan_drive: String,
+}
+
+impl Config {
+    pub fn smb(&self) -> impl Iterator<Item = &Printer> { self.printers.iter().filter(|p| p.mode == "smb") }
+    pub fn ipp(&self) -> impl Iterator<Item = &Printer> { self.printers.iter().filter(|p| p.mode == "ipp") }
+    pub fn hosts(&self) -> Vec<String> {
+        let mut h = vec![self.server.clone(), format!("{}.local", self.server)];
+        if !self.ip.is_empty() && !h.contains(&self.ip) {
+            h.push(self.ip.clone());
+        }
+        h
+    }
+}
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+fn valid_host(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+}
+
+/// site.ini (server name + IP) and printers.csv (printer list) come with the dashboard ZIP.
+pub fn load_config() -> Result<Config, String> {
+    let dir = exe_dir();
+    let mut cfg = Config {
+        server: "printsrv".into(),
+        ip: String::new(),
+        port: 8631,
+        cert: String::new(),
+        printers: vec![],
+        scan_drive: "S".into(),
+    };
+    if let Ok(ini) = fs::read_to_string(dir.join("site.ini")) {
+        for line in ini.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                let v = v.trim();
+                match k.trim() {
+                    "server" if valid_host(v) => cfg.server = v.to_string(),
+                    "ip" if valid_host(v) => cfg.ip = v.to_string(),
+                    "dashboard_port" => cfg.port = v.parse().unwrap_or(8631),
+                    "cert_sha256" if v.chars().all(|c| c.is_ascii_hexdigit()) => cfg.cert = v.to_string(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    // No printers.csv: the list is fetched from the server at start (run_checks).
+    let Ok(csv) = fs::read_to_string(dir.join("printers.csv")) else { return Ok(cfg) };
+    let mut lines = csv.lines();
+    let header: Vec<String> = lines.next().unwrap_or("").split(',').map(|s| s.trim().to_lowercase()).collect();
+    let col = |n: &str| header.iter().position(|h| h == n);
+    let (c_name, c_mode, c_def, c_drv) = (col("name"), col("windows_mode"), col("default"), col("windows_driver"));
+    for line in lines {
+        let f: Vec<&str> = line.split(',').map(str::trim).collect();
+        let get = |c: Option<usize>| c.and_then(|i| f.get(i)).copied().unwrap_or("");
+        let name = get(c_name);
+        if !valid_name(name) {
+            continue;
+        }
+        let mode = get(c_mode).to_lowercase();
+        if mode != "smb" && mode != "ipp" {
+            continue;
+        }
+        cfg.printers.push(Printer {
+            name: name.to_string(),
+            mode,
+            default: get(c_def) == "1",
+            driver: get(c_drv).to_string(),
+        });
+    }
+    Ok(cfg)
+}
+
+/// Current printer list from the dashboard (public, like the setup ZIP). None = not reachable.
+pub fn fetch_printers(cfg: &Config, host: &str) -> Result<Vec<Printer>, String> {
+    let mut api = crate::http::Api::new(host, cfg.port, &cfg.cert)?;
+    let reply = api.get("/api/pc-setup")?;
+    let j = reply.json();
+    let list = j["printers"].as_array().ok_or(format!("unexpected answer (HTTP {})", reply.status))?;
+    Ok(list
+        .iter()
+        .filter_map(|p| {
+            let name = p["name"].as_str()?.to_string();
+            let mode = p["windows_mode"].as_str().unwrap_or("smb").to_string();
+            (valid_name(&name) && (mode == "smb" || mode == "ipp")).then(|| Printer {
+                name,
+                mode,
+                default: p["default"].as_bool().unwrap_or(false),
+                driver: p["windows_driver"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn port_open(host: &str, port: u16) -> bool {
+    let Ok(addrs) = (host, port).to_socket_addrs() else { return false };
+    addrs.filter(|a| a.is_ipv4()).any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok())
+}
+
+fn resolve(host: &str) -> Option<String> {
+    (host, 445).to_socket_addrs().ok()?.find(|a| a.is_ipv4()).map(|a| a.ip().to_string())
+}
+
+/// Does this text (printer name, port, server) point to printsrv?
+pub fn is_printsrv(text: &str, hosts: &[String]) -> bool {
+    let t = text.to_lowercase();
+    if t.ends_with("(printsrv)") {
+        return true;
+    }
+    for h in hosts {
+        let h = h.to_lowercase();
+        let mut from = 0;
+        while let Some(i) = t[from..].find(&h) {
+            let s = from + i;
+            let e = s + h.len();
+            let before = t[..s].chars().last();
+            let after = t[e..].chars().next();
+            let b_ok = matches!(before, None | Some('\\') | Some('/') | Some(',') | Some('@'));
+            let a_ok = matches!(after, None | Some('\\') | Some('/') | Some(',') | Some(':'));
+            if b_ok && a_ok {
+                return true;
+            }
+            from = s + 1;
+        }
+    }
+    false
+}
+
+fn last_run_unfinished() -> bool {
+    let dir = Path::new(LOG_DIR);
+    if dir.join("setup-unfinished.flag").exists() {
+        return true;
+    }
+    let mut logs: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with("setup-") && n.ends_with(".log")
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    logs.sort();
+    match logs.last() {
+        Some((_, p)) => {
+            let text = fs::read(p).map(|b| String::from_utf8_lossy(&b).replace('\0', "")).unwrap_or_default();
+            !(text.contains("SUCCESS - ") || text.contains("FINISHED WITH"))
+        }
+        None => false,
+    }
+}
+
+fn login_works(target: &str) -> bool {
+    win::disconnect_ipc(target);
+    let ok = win::connect_ipc(target, None, None) == 0;
+    win::disconnect_ipc(target);
+    ok
+}
+
+fn restart_spooler(r: &mut Reporter, clear_jobs: bool) {
+    win::run("net", &["stop", "spooler", "/y"], 60);
+    if clear_jobs {
+        let dir = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
+            .join(r"System32\spool\PRINTERS");
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    let res = win::run("net", &["start", "spooler"], 60);
+    if res.code != Some(0) && !res.output.contains("already") {
+        r.warn(format!("print spooler start: {}", res.output));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+}
+
+fn printui(args: &[&str]) {
+    let mut a = vec!["printui.dll,PrintUIEntry"];
+    a.extend_from_slice(args);
+    win::run("rundll32.exe", &a, 120);
+}
+
+// ---------------------------------------------------------------- 1. checks at start
+
+/// Finds the server, checks the drivers on it and whether this Windows user can log in.
+pub fn run_checks(cfg: &Result<Config, String>, r: &mut Reporter) -> (Checks, Option<Config>) {
+    let mut c = Checks::default();
+    let mut cfg = match cfg {
+        Ok(cfg) => cfg.clone(),
+        Err(e) => {
+            r.fail(e.clone());
+            return (c, None);
+        }
+    };
+    let c2 = checks_inner(&mut cfg, &mut c, r);
+    (c2, Some(cfg))
+}
+
+fn checks_inner(cfg: &mut Config, c: &mut Checks, r: &mut Reporter) -> Checks {
+    // Server reachable?
+    r.step(format!("Finding the print server {}", cfg.server));
+    if let Some(ip) = resolve(&cfg.server).filter(|_| port_open(&cfg.server, 445)) {
+        c.target = cfg.server.clone();
+        r.ok(format!("{} = {ip}, answers", cfg.server));
+    } else if !cfg.ip.is_empty() && port_open(&cfg.ip, 445) {
+        c.target = cfg.ip.clone();
+        r.warn(format!("the name {} does not work on this PC - using the IP {}", cfg.server, cfg.ip));
+    } else {
+        r.fail(format!("the print server does not answer ({} / {}, port 445)", cfg.server, if cfg.ip.is_empty() { "no IP" } else { &cfg.ip }));
+        r.info("What to do: check that this PC is on the office network (cable or");
+        r.info("office Wi-Fi), that the server is on, and that the dashboard opens");
+        r.info("in the browser. Then click Retry.");
+        return c.clone();
+    }
+
+    // Printer list: fresh from the server (so drivers linked a minute ago count), else the ZIP's
+    r.step("Getting the printer list");
+    match fetch_printers(cfg, &c.target) {
+        Ok(list) if !list.is_empty() => {
+            cfg.printers = list;
+            r.ok("current list from the server");
+        }
+        Ok(_) => r.warn("the server lists no printers for Windows"),
+        Err(e) if !cfg.printers.is_empty() => r.warn(format!("from the setup files (server: {e})")),
+        Err(e) => r.fail(format!("no printer list: {e}")),
+    }
+    if cfg.printers.is_empty() {
+        r.info("What to do: add the printers on the dashboard (Printers > Add printer),");
+        r.info("then click Retry.");
+        return c.clone();
+    }
+    let names: Vec<_> = cfg.printers.iter().map(|p| p.name.clone()).collect();
+    r.ok(format!("{} printer(s): {}", names.len(), names.join(", ")));
+    if cfg.ipp().next().is_some() {
+        if port_open(&c.target, 631) {
+            r.ok("printing port 631 answers (needed for the IPP printers)");
+        } else {
+            r.warn("port 631 does not answer - the IPP printers may fail (server firewall?)");
+        }
+    }
+    c.summary = format!("Server: {} ({})   ·   Printers: {}", cfg.server, c.target, names.join(", "));
+
+    // Drivers on the server (may need the login; then checked again during setup)
+    r.step("Checking the printer drivers on the server");
+    check_drivers(cfg, &c.target.clone(), r, false);
+
+    // Last run unfinished?
+    c.unfinished = last_run_unfinished();
+    if c.unfinished {
+        r.warn("the last setup on this PC did not finish - its leftovers will be cleaned out first");
+    }
+
+    // Login
+    r.step(format!("Login to {} for Windows user {}", cfg.server, std::env::var("USERNAME").unwrap_or_default()));
+    c.login_ok = login_works(&c.target);
+    if c.login_ok {
+        r.ok("this Windows user can log in - no password needed");
+    } else {
+        r.info("this Windows user has no login on the server yet: type the");
+        r.info("printsrv username and password (dashboard > Users) below.");
+    }
+    c.ok = true;
+    c.clone()
+}
+
+/// Checks that every "smb" printer's driver is installed on the server.
+/// Returns false only when the list could be read and a driver is missing.
+fn check_drivers(cfg: &Config, target: &str, r: &mut Reporter, after_login: bool) -> bool {
+    if cfg.smb().next().is_none() {
+        r.ok("no vendor drivers needed (all printers use Windows' own IPP driver)");
+        return true;
+    }
+    match win::server_drivers(target) {
+        Ok(list) => {
+            let mut all = true;
+            for p in cfg.smb() {
+                if p.driver.is_empty() {
+                    r.info(format!("{}: driver name not known (dashboard) - checked when it is added", p.name));
+                } else if list.iter().any(|d| d.eq_ignore_ascii_case(&p.driver)) {
+                    r.ok(format!("{}: driver \"{}\" is on the server", p.name, p.driver));
+                } else {
+                    all = false;
+                    r.fail(format!("{}: driver \"{}\" is NOT on the server", p.name, p.driver));
+                    r.info("   This printer is skipped. What to do: dashboard > Add printer >");
+                    r.info("   driver upload (upload-driver.bat), then dashboard > Printers >");
+                    r.info("   Register uploaded drivers. Then run this setup again.");
+                }
+            }
+            all
+        }
+        Err(e) if !after_login => {
+            r.info(format!("the driver list needs the login - checked after login ({})", win::err_text(e)));
+            true
+        }
+        Err(e) => {
+            r.warn(format!("could not read the driver list: {} - each printer is checked when added", win::err_text(e)));
+            true
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 2. setup
+
+pub struct Login {
+    pub user: String,
+    pub pass: String,
+}
+
+/// Saves and tests a typed login. Err = refused (message for the window).
+fn save_typed_login(cfg: &Config, target: &str, l: &Login, r: &mut Reporter) -> Result<(), String> {
+    r.step(format!("Saving the printsrv login for {}", l.user));
+    let user = if l.user.contains('\\') { l.user.clone() } else { format!("{}\\{}", cfg.server, l.user) };
+    let mut hosts = vec![cfg.server.clone()];
+    if !cfg.ip.is_empty() && cfg.ip != cfg.server {
+        hosts.push(cfg.ip.clone());
+    }
+    for h in &hosts {
+        win::disconnect_ipc(h);
+        if let Err(e) = win::save_login(h, &user, &l.pass) {
+            return Err(format!("could not save the login: {}", win::err_text(e)));
+        }
+    }
+    let code = win::connect_ipc(target, None, None);
+    win::disconnect_ipc(target);
+    if code == 0 {
+        r.ok(format!("login saved for {} - Windows will not ask again", l.user));
+        Ok(())
+    } else {
+        for h in &hosts {
+            win::delete_login(h);
+        }
+        // 1326 = wrong user name or password
+        let why = if code == 1326 || code == 86 { "wrong username or password".to_string() } else { win::err_text(code) };
+        r.warn(format!("login refused: {why}"));
+        Err(why)
+    }
+}
+
+fn clean_old_setup(cfg: &Config, r: &mut Reporter) {
+    r.step("Removing the old printsrv setup on this PC");
+    let hosts = cfg.hosts();
+    restart_spooler(r, true);
+    r.ok("print spooler emptied (stuck print jobs removed)");
+
+    // Printer connections for all users (printui /ga), also half-added ones
+    let conn = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Print\Connections");
+    if let Ok(conn) = conn {
+        let keys: Vec<String> = conn.enum_keys().flatten().collect();
+        for k in keys {
+            let parts: Vec<&str> = k.split(',').collect(); // ",,server,QUEUE"
+            if parts.len() >= 4 && is_printsrv(&format!(r"\\{}\", parts[2]), &hosts) {
+                let unc = format!(r"\\{}\{}", parts[2], parts[3]);
+                printui(&["/gd", &format!("/n{unc}"), "/q"]);
+                r.ok(format!("removed for all users: {unc}"));
+            }
+        }
+    }
+    // This user's connections and local printers that point to printsrv
+    for p in win::list_printers() {
+        if is_printsrv(&p.name, &hosts) || is_printsrv(&p.port, &hosts) || is_printsrv(&p.server, &hosts) {
+            match win::remove_printer(&p.name) {
+                Ok(()) => r.ok(format!("removed printer: {}", p.name)),
+                Err(e) => r.warn(format!("could not remove {}: {}", p.name, win::err_text(e))),
+            }
+        }
+    }
+    // Their ports (Windows has no simple API for this; PowerShell's PrintManagement does it)
+    let pats: Vec<String> = hosts
+        .iter()
+        .flat_map(|h| [format!("'*//{h}:*'"), format!("'*//{h}/*'"), format!("'\\\\{h}\\*'")])
+        .collect();
+    let script = format!(
+        "$p=@({}); Get-PrinterPort -EA SilentlyContinue | Where-Object {{ $n=$_.Name; @($p | Where-Object {{ $n -like $_ }}).Count }} | ForEach-Object {{ Remove-PrinterPort -Name $_.Name -EA SilentlyContinue; 'removed port: ' + $_.Name }}",
+        pats.join(",")
+    );
+    let res = win::powershell(&script, 60);
+    for l in res.output.lines().filter(|l| l.starts_with("removed port")) {
+        r.ok(l.to_string());
+    }
+    r.ok("old printsrv setup removed - setting up fresh");
+}
+
+fn set_policy(cfg: &Config, r: &mut Reporter) {
+    r.step(format!("Point and Print policy (drivers only from {})", cfg.server));
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut errors = vec![];
+    let mut put = |path: &str, name: &str, v: u32| {
+        if let Err(e) = hklm.create_subkey(path).and_then(|(k, _)| k.set_value(name, &v)) {
+            errors.push(format!("{name}: {e}"));
+        }
+    };
+    let pp = r"SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint";
+    put(pp, "Restricted", 1);
+    put(pp, "TrustedServers", 1);
+    put(pp, "InForest", 0);
+    put(pp, "NoWarningNoElevationOnInstall", 1);
+    put(pp, "UpdatePromptSettings", 2);
+    put(pp, "RestrictDriverInstallationToAdministrators", 0);
+    // Samba cannot render jobs for the client ("render on server" gives error 0x6d1)
+    put(r"SOFTWARE\Policies\Microsoft\Windows NT\Printers", "ForceCSREMFDespooling", 0);
+    // Windows 11 22H2+ prints over RPC/TCP by default; Samba needs named pipes
+    put(r"SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC", "RpcUseNamedPipeProtocol", 1);
+    let list = format!("{0};{0}.local;{1}", cfg.server, if cfg.ip.is_empty() { &cfg.server } else { &cfg.ip });
+    if let Err(e) = hklm.create_subkey(pp).and_then(|(k, _)| k.set_value("ServerList", &list)) {
+        errors.push(format!("ServerList: {e}"));
+    }
+    if errors.is_empty() {
+        r.ok(format!("drivers install without questions only from: {list}"));
+        r.ok("Samba settings: client-side rendering, named pipes (Windows 11)");
+    } else {
+        for e in errors {
+            r.fail(format!("policy {e}"));
+        }
+    }
+}
+
+/// Printers that changed on the server: removed there, or switched between "driver from the
+/// server" (\\server\NAME) and "Windows' own IPP driver" (NAME (printsrv)).
+fn remove_stale(cfg: &Config, r: &mut Reporter) {
+    let hosts = cfg.hosts();
+    let smb: Vec<String> = cfg.smb().map(|p| p.name.to_lowercase()).collect();
+    let ipp: Vec<String> = cfg.ipp().map(|p| p.name.to_lowercase()).collect();
+    let mut first = true;
+    for p in win::list_printers() {
+        let n = p.name.to_lowercase();
+        let is_unc = n.starts_with(r"\\");
+        let stale = if let Some(q) = n.strip_suffix(" (printsrv)") {
+            !ipp.iter().any(|x| x == q)
+        } else if is_unc && is_printsrv(&p.name, &hosts) {
+            let q = n.rsplit('\\').next().unwrap_or("");
+            !smb.iter().any(|x| x == q)
+        } else {
+            false
+        };
+        if !stale {
+            continue;
+        }
+        if first {
+            r.step("Removing printers that changed on the server");
+            first = false;
+        }
+        if is_unc {
+            printui(&["/gd", &format!("/n{}", p.name), "/q"]); // the "for all users" part
+        }
+        match win::remove_printer(&p.name) {
+            Ok(()) => r.ok(format!("removed {}", p.name)),
+            Err(e) if is_unc && e == 1801 => r.ok(format!("removed {}", p.name)), // already gone via printui
+            Err(e) => r.warn(format!("could not remove {}: {}", p.name, win::err_text(e))),
+        }
+    }
+}
+
+fn add_smb_printers(cfg: &Config, target: &str, skip: &[String], r: &mut Reporter) {
+    let list: Vec<&Printer> = cfg.smb().filter(|p| !skip.contains(&p.name)).collect();
+    if list.is_empty() {
+        return;
+    }
+    r.step("Adding the printers for all users of this PC");
+    let other = if target == cfg.server { cfg.ip.as_str() } else { cfg.server.as_str() };
+    for p in &list {
+        // no duplicate by the other name/IP
+        if !other.is_empty() {
+            let dup = format!(r"\\{other}\{}", p.name);
+            printui(&["/gd", &format!("/n{dup}"), "/q"]);
+            let _ = win::remove_printer(&dup);
+        }
+        let unc = format!(r"\\{target}\{}", p.name);
+        printui(&["/ga", &format!("/n{unc}"), "/q"]);
+        r.ok(format!("requested {unc}"));
+    }
+    restart_spooler(r, false);
+
+    r.step("Checking each printer (downloads the driver from the server)");
+    let have: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
+    for p in &list {
+        let unc = format!(r"\\{target}\{}", p.name);
+        if !have.contains(&unc.to_lowercase()) {
+            if let Err(e) = win::add_connection(&unc) {
+                r.fail(format!("{unc}: {}", win::err_text(e)));
+                r.info(format!("   {}", hint_for(e)));
+                continue;
+            }
+        }
+        match win::printer_driver(&unc) {
+            Ok(d) => r.ok(format!("{unc}  (driver: {d})")),
+            Err(e) => r.fail(format!("{unc}: {}", win::err_text(e))),
+        }
+    }
+}
+
+fn hint_for(code: u32) -> &'static str {
+    match code {
+        5 => "What to do: the login has no access - check the user on the dashboard (Users).",
+        1797 | 3019 => "What to do: the driver is not on the server - upload it (dashboard > Add printer > driver upload).",
+        1260 => "What to do: Windows blocked the driver - run this setup again; if it repeats, use IPP for this printer (dashboard).",
+        1801 => "What to do: the printer is not shared on the server - check it on the dashboard (Printers).",
+        0x6D1 | 1722 | 1726 => "What to do: the print service did not answer - restart this PC and run the setup again.",
+        _ => "What to do: run this setup again; if it repeats, send a photo of this window to the IT person.",
+    }
+}
+
+fn add_ipp_printers(cfg: &Config, target: &str, r: &mut Reporter) {
+    let list: Vec<&Printer> = cfg.ipp().collect();
+    if list.is_empty() {
+        return;
+    }
+    r.step("Adding the IPP printers (Windows' own driver)");
+    for p in list {
+        let name = format!("{} (printsrv)", p.name);
+        let url = format!("http://{target}:631/printers/{}", p.name);
+        r.info(format!("adding {name} (can take up to a minute) ..."));
+        let script = format!(
+            "$ErrorActionPreference='Stop'; $name='{name}'; $url='{url}'
+try {{
+  if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
+    try {{ Add-Printer -Name $name -IppURL $url }}
+    catch {{
+      Start-Sleep -Seconds 5
+      if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
+        $same = Get-Printer -EA SilentlyContinue | Where-Object {{ $_.PortName -eq $url -or $_.PortName -like '*/printers/{q}' }} | Select-Object -First 1
+        if ($same) {{ Rename-Printer -Name $same.Name -NewName $name; 'RENAMED ' + $same.Name }} else {{ throw }}
+      }}
+    }}
+  }}
+  'DRIVER ' + (Get-Printer -Name $name).DriverName
+}} catch {{ 'ERROR ' + $_.Exception.Message; exit 1 }}",
+            q = p.name
+        );
+        let res = win::powershell(&script, 180);
+        let out = res.output;
+        if let Some(l) = out.lines().find(|l| l.starts_with("RENAMED ")) {
+            r.warn(format!("renamed '{}' to '{name}'", &l[8..]));
+        }
+        if res.code == Some(0) {
+            let drv = out.lines().find_map(|l| l.strip_prefix("DRIVER ")).unwrap_or("?");
+            r.ok(format!("{name}  ({url}, driver: {drv})"));
+        } else if res.code.is_none() {
+            r.fail(format!("{name}: Windows did not finish adding it within 3 minutes"));
+        } else {
+            let msg = out.lines().find_map(|l| l.strip_prefix("ERROR ")).unwrap_or(&out);
+            r.fail(format!("{name}: {msg}"));
+        }
+    }
+}
+
+fn set_default(cfg: &Config, target: &str, r: &mut Reporter) {
+    let Some(p) = cfg.printers.iter().find(|p| p.default) else { return };
+    let name = if p.mode == "smb" { format!(r"\\{target}\{}", p.name) } else { format!("{} (printsrv)", p.name) };
+    r.step(format!("Default printer = {}", p.name));
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let _ = hkcu
+        .create_subkey(r"Software\Microsoft\Windows NT\CurrentVersion\Windows")
+        .and_then(|(k, _)| k.set_value("LegacyDefaultPrinterMode", &1u32));
+    match win::set_default_printer(&name) {
+        Ok(()) => r.ok("default for the current user"),
+        Err(e) => r.warn(format!("could not set it now ({}) - it is set at the next login", win::err_text(e))),
+    }
+    // Every other user: Active Setup runs once at their next login
+    let stub = format!(
+        "cmd /c reg add \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\" /v LegacyDefaultPrinterMode /t REG_DWORD /d 1 /f & rundll32 printui.dll,PrintUIEntry /y /n \"{name}\" /q"
+    );
+    if active_setup("VCL-DefaultPrinter", "VCL default printer", &stub).is_ok() {
+        r.ok(format!("other users get {} as default at their next login", p.name));
+    }
+}
+
+fn set_scan_drive(cfg: &Config, target: &str, r: &mut Reporter) {
+    if cfg.scan_drive.is_empty() {
+        return;
+    }
+    let d = &cfg.scan_drive;
+    let unc = format!(r"\\{target}\scan");
+    r.step(format!("Scan folder: drive {d}: = {unc}"));
+    // Only a remembered network drive is written (no "net use"), so a missing password can never
+    // block anybody's login. Windows connects it with the user's login or the saved one.
+    let nk = format!(r"HKCU\Network\{d}");
+    let stub = format!(
+        "cmd /c reg query {nk} >nul 2>&1 || (reg add {nk} /v RemotePath /d \"{unc}\" /f & reg add {nk} /v UserName /d \"\" /f & reg add {nk} /v ProviderName /d \"Microsoft Windows Network\" /f & reg add {nk} /v ProviderType /t REG_DWORD /d 0x20000 /f & reg add {nk} /v ConnectionType /t REG_DWORD /d 1 /f & reg add {nk} /v DeferFlags /t REG_DWORD /d 4 /f)"
+    );
+    match active_setup("VCL-ScanDrive", "VCL scan drive", &stub) {
+        Ok(()) => r.ok(format!("every user gets {d}: after signing out and in again")),
+        Err(e) => r.fail(format!("scan drive: {e}")),
+    }
+}
+
+fn active_setup(id: &str, title: &str, stub: &str) -> std::io::Result<()> {
+    let (k, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .create_subkey(format!(r"SOFTWARE\Microsoft\Active Setup\Installed Components\{id}"))?;
+    k.set_value("", &title)?;
+    k.set_value("StubPath", &stub)?;
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    // Version must grow with every run so the step runs again for users who already had it
+    k.set_value("Version", &format!("{},{},{},0", 2026, (secs / 86400) % 100000, (secs % 86400) / 60))?;
+    Ok(())
+}
+
+/// The whole setup. `login` = typed in the window (None: this Windows user's login works).
+pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: bool, r: &mut Reporter) {
+    let target = checks.target.as_str();
+    let flag = Path::new(LOG_DIR).join("setup-unfinished.flag");
+    let _ = fs::create_dir_all(LOG_DIR);
+    let _ = fs::write(&flag, "running");
+
+    if let Some(l) = &login {
+        if let Err(why) = save_typed_login(cfg, target, l, r) {
+            let _ = fs::remove_file(&flag);
+            r.send(Msg::LoginRefused(why));
+            return;
+        }
+    } else if !login_works(target) {
+        let _ = fs::remove_file(&flag);
+        r.send(Msg::LoginRefused("the login does not work any more - type it again".into()));
+        return;
+    }
+
+    // Drivers: now with the login
+    r.step("Checking the printer drivers on the server");
+    let mut skip = vec![];
+    if let Ok(list) = win::server_drivers(target) {
+        for p in cfg.smb() {
+            if !p.driver.is_empty() && !list.iter().any(|d| d.eq_ignore_ascii_case(&p.driver)) {
+                skip.push(p.name.clone());
+            }
+        }
+    }
+    check_drivers(cfg, target, r, true);
+
+    if clean {
+        clean_old_setup(cfg, r);
+    }
+    set_policy(cfg, r);
+    remove_stale(cfg, r);
+    restart_spooler(r, false);
+    add_smb_printers(cfg, target, &skip, r);
+    add_ipp_printers(cfg, target, r);
+    set_default(cfg, target, r);
+    set_scan_drive(cfg, target, r);
+
+    let _ = fs::remove_file(&flag);
+    let failures = r.failures;
+    if failures == 0 {
+        r.ok("SUCCESS - all printers are set up.");
+    } else {
+        r.fail(format!("FINISHED WITH {failures} PROBLEM(S). Log: {LOG_DIR}"));
+        r.failures = failures; // the line above is not a printer problem
+    }
+    r.send(Msg::Finished(failures));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_printsrv;
+
+    #[test]
+    fn matches_only_printsrv() {
+        let h = vec!["printsrv".to_string(), "printsrv.local".to_string(), "10.0.0.5".to_string()];
+        assert!(is_printsrv(r"\\printsrv\RICOH-2014D", &h));
+        assert!(is_printsrv(r"\\PRINTSRV", &h));
+        assert!(is_printsrv("http://10.0.0.5:631/printers/EPSON-L805", &h));
+        assert!(is_printsrv("EPSON-L805 (printsrv)", &h));
+        assert!(!is_printsrv(r"\\printsrv2\X", &h));
+        assert!(!is_printsrv("http://10.0.0.55:631/", &h));
+        assert!(!is_printsrv("Microsoft Print to PDF", &h));
+        assert!(!is_printsrv("PORTPROMPT:", &h));
+    }
+}

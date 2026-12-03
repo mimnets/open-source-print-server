@@ -8,16 +8,32 @@
   <section class="card">
     <h2>Windows</h2>
     <p><a class="btn active" href="{{ url_for('download_windows') }}">Download Windows setup (ZIP)</a></p>
+    <p><strong>Before you start:</strong> the person who uses this PC needs an account on the
+      <a href="{{ url_for('users') }}">Users</a> page (username + password). That is the only password the setup asks for,
+      and only if their Windows login is different.</p>
     <ol>
-      <li>Open the ZIP and choose <strong>Extract All</strong>.</li>
-      <li>Right-click <code>setup-printers.bat</code> → <strong>Run as administrator</strong>.<br>
+      <li>Download the ZIP <strong>on that PC</strong>, open it and choose <strong>Extract All</strong>.</li>
+      <li>Double-click <code>printsrv-setup.exe</code> and click <strong>Yes</strong> (administrator).<br>
         <small class="muted">If Windows says "Windows protected your PC": <em>More info</em> → <em>Run anyway</em>.</small></li>
-      <li>Wait for the green <strong>SUCCESS</strong>, then print a test page.</li>
-      <li>Sign out and in again: drive <code>S:</code> shows the scan folder.</li>
+      <li>The window checks the server and the printer drivers on it. If it shows the login boxes:
+        type the printsrv username and password from "Before you start".</li>
+      <li>Click <strong>Set up printers</strong> and wait for <strong>SUCCESS</strong>. The window then says what to do next
+        (test page; sign out and in again for drive <code>S:</code>).</li>
     </ol>
+    <p><strong>IT person, a printer needs its vendor driver?</strong> On a PC with that driver (or its .inf folder):
+      <code>printsrv-setup.exe</code> → tab <strong>Printer drivers (admin)</strong>: dashboard login → printer → driver →
+      print-admin login → <em>Upload and link</em>. Then every PC gets it with "Set up this PC".</p>
+    <p><small class="muted">Run it while the person who uses the PC is signed in (their saved login and default printer
+      go to the Windows user that runs it). Without the .exe: right-click <code>setup-printers.bat</code> →
+      Run as administrator — same steps in a text window.</small></p>
     <p><strong>Already set up? Not sure?</strong> Double-click <code>check-printers.bat</code> (no administrator needed).
       It shows <span class="badge ok">ALL OK</span> or what is missing, and can run the setup for you.
-      Running the setup again is always safe: it never adds a printer twice.</p>
+      Running the setup again is always safe: it never adds a printer twice, and if the last run did not finish
+      it first cleans up what that run left behind.</p>
+    <p><strong>Stuck or broken setup?</strong> Start <code>printsrv-setup.exe</code> again and tick
+      <em>Remove the old printsrv setup first</em> (ticked by itself when the last run did not finish), or right-click
+      <code>reset-printers.bat</code> → <strong>Run as administrator</strong>.
+      It removes the old printsrv printers and stuck jobs on that PC, then sets everything up fresh.</p>
     <p><strong>Sign in with a Microsoft/Entra account or a PIN?</strong> The person double-clicks
       <code>save-login.bat</code> (not as administrator) and types their print username and password once.</p>
   </section>

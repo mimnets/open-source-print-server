@@ -356,8 +356,9 @@ REPO_DIR = os.environ.get("VCL_REPO", "/opt/vcl-printer")
 STATE_DIR = os.environ.get("STATE_DIRECTORY", "/var/lib/vcl-printdash")
 CHECKLIST_FILE = os.path.join(STATE_DIR, "checklist.json")
 USERADM_SOCKET = "/run/vcl-useradm.sock"
-WINDOWS_FILES = ["setup-printers.bat", "setup-printers.ps1", "save-login.bat",
+WINDOWS_FILES = ["setup-printers.bat", "setup-printers.ps1", "reset-printers.bat", "save-login.bat",
                  "check-printers.bat", "check-printers.ps1"]
+WINDOWS_EXE = "printsrv-setup.exe"
 
 # Rollout steps. auto: checked live by the dashboard; manual: ticked by the admin.
 # One "scan_<folder>" step per copier folder (SCAN_SUBDIRS) is added in front, see checklist().
@@ -737,6 +738,96 @@ def drivers_register():
     return redirect(request.form.get("back") or url_for("printers"))
 
 
+# ---------------------------------------------------------------- API for printsrv-setup.exe
+# JSON only. Every call must carry the header X-Printsrv-Client: 1 - a browser page from
+# another site cannot send that header (CORS), so the login cookie cannot be misused (no CSRF).
+API_HEADER = "X-Printsrv-Client"
+
+
+def api_client_only():
+    if request.headers.get(API_HEADER) != "1":
+        abort(400, "printsrv-setup.exe API")
+
+
+def api_login_required(view):
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        api_client_only()
+        if not session.get("user"):
+            return {"ok": False, "error": "Not logged in to the dashboard."}, 401
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def tls_fingerprint():
+    """SHA-256 of the dashboard's HTTPS certificate (printsrv-setup.exe checks it)."""
+    import base64
+    import hashlib
+    try:
+        with open(os.path.join(os.path.dirname(CONFIG_PATH), "tls.crt"), encoding="ascii") as f:
+            pem = f.read()
+        der = base64.b64decode("".join(l for l in pem.splitlines() if l and not l.startswith("-----")))
+        return hashlib.sha256(der).hexdigest()
+    except (OSError, ValueError):
+        return ""
+
+
+def windows_printer_list():
+    rows = []
+    for p in all_printers():
+        mode = str(p.get("windows_mode") or "smb")
+        rows.append({"name": str(p["name"]), "windows_mode": mode,
+                     "windows_driver": str(p.get("windows_driver") or "") if mode == "smb" else "",
+                     "default": bool(p.get("default")),
+                     "description": str(p.get("description") or p["name"])})
+    return rows
+
+
+@app.route("/api/pc-setup")
+def api_pc_setup():
+    """Public, like the Windows setup ZIP: server name/IP and the printers for Windows."""
+    api_client_only()
+    conf = server_conf()
+    return {"ok": True, "server": conf.get("SERVER_NAME", "printsrv"), "ip": conf.get("SERVER_IP", ""),
+            "printers": [p for p in windows_printer_list() if p["windows_mode"] != "none"]}
+
+
+@app.route("/api/login", methods=["POST"])
+def api_login():
+    api_client_only()
+    data = request.get_json(silent=True) or {}
+    user = str(data.get("username", "")).strip()
+    password = str(data.get("password", ""))
+    stored = read_config().get("users", user, fallback=None) if user else None
+    if stored and check_password_hash(stored, password):
+        session.clear()
+        session["user"] = user
+        return {"ok": True, "user": user}
+    time.sleep(1)
+    return {"ok": False, "error": "Wrong dashboard username or password."}, 401
+
+
+@app.route("/api/printers")
+@api_login_required
+def api_printers():
+    return {"ok": True, "printers": windows_printer_list(),
+            "drivers": useradm("windrivers").get("drivers", [])}
+
+
+@app.route("/api/drivers/register", methods=["POST"])
+@api_login_required
+def api_drivers_register():
+    return useradm("drivers_register", timeout=170)
+
+
+@app.route("/api/printers/<name>/windows", methods=["POST"])
+@api_login_required
+def api_printer_windows(name):
+    data = request.get_json(silent=True) or {}
+    return useradm("printer_windows", timeout=150, name=name, windows_mode=str(data.get("windows_mode", "")),
+                   windows_driver=str(data.get("windows_driver", "")))
+
+
 @app.route("/download/driver-upload.zip")
 @login_required
 def download_driver_upload():
@@ -760,19 +851,33 @@ def download_windows():
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name in WINDOWS_FILES:
             z.write(os.path.join(REPO_DIR, "windows", name), f"printsrv-setup/{name}")
-        # Current printer list, so setup/check also know printers added on the dashboard
-        lines = ["name,windows_mode,default"]
+        # The setup program (built from windows/installer, see its README)
+        exe = os.path.join(REPO_DIR, "windows", WINDOWS_EXE)
+        if os.path.isfile(exe):
+            z.write(exe, f"printsrv-setup/{WINDOWS_EXE}")
+        # Current printer list, so setup/check also know printers added on the dashboard.
+        # windows_driver: the Windows driver the server must have (the setup program checks it).
+        lines = ["name,windows_mode,default,windows_driver"]
         for p in all_printers():
             mode = str(p.get("windows_mode") or "smb")
             if mode != "none":
-                lines.append(f"{p['name']},{mode},{'1' if p.get('default') else '0'}")
+                drv = str(p.get("windows_driver") or "").replace(",", " ") if mode == "smb" else ""
+                lines.append(f"{p['name']},{mode},{'1' if p.get('default') else '0'},{drv}")
         z.writestr("printsrv-setup/printers.csv", "\r\n".join(lines) + "\r\n")
         conf = server_conf()
         z.writestr("printsrv-setup/site.ini", f"server={conf.get('SERVER_NAME', 'printsrv')}\r\n"
-                                              f"ip={conf.get('SERVER_IP', '')}\r\n")
+                                              f"ip={conf.get('SERVER_IP', '')}\r\n"
+                                              f"dashboard_port={conf.get('DASHBOARD_PORT', '8631')}\r\n"
+                                              f"cert_sha256={tls_fingerprint()}\r\n")
         z.writestr("printsrv-setup/READ-ME.txt", (
+            "Before you start: the person using this PC needs a printsrv account\r\n"
+            "(dashboard > Users). Setup asks for it only if their Windows login differs.\r\n"
+            "\r\n"
             "1. Extract this ZIP (right-click > Extract All).\r\n"
-            "2. Right-click setup-printers.bat > Run as administrator.\r\n"
+            "2. Double-click printsrv-setup.exe and click Yes (administrator).\r\n"
+            "   It checks the server and the drivers, asks for the printsrv login if needed,\r\n"
+            "   sets up the printers and tells you what to do next.\r\n"
+            "   (Without the .exe: right-click setup-printers.bat > Run as administrator.)\r\n"
             "   If Windows says 'Windows protected your PC': More info > Run anyway.\r\n"
             "3. Wait for SUCCESS, then print a test page.\r\n"
             "4. People who sign in with a Microsoft/Entra account or a PIN: they double-click\r\n"
@@ -781,7 +886,9 @@ def download_windows():
             "\r\n"
             "Check a PC any time: double-click check-printers.bat (no administrator needed).\r\n"
             "It shows ALL OK or what is missing, and can run the setup for you.\r\n"
-            "Running setup-printers.bat again is safe: it never adds a printer twice.\r\n"))
+            "Running setup-printers.bat again is safe: it never adds a printer twice.\r\n"
+            "Stuck or broken? Right-click reset-printers.bat > Run as administrator:\r\n"
+            "it removes the old printsrv printers, stuck jobs and saved logins, then sets up fresh.\r\n"))
     return Response(buf.getvalue(), mimetype="application/zip",
                     headers={"Content-Disposition": "attachment; filename=printsrv-windows-setup.zip"})
 

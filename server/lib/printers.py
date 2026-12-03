@@ -25,6 +25,15 @@ def load_all(path, local=LOCAL):
     try:
         with open(local, encoding="utf-8") as f:
             for p in (yaml.safe_load(f) or {}).get("printers") or []:
+                if p.get("override"):
+                    # Windows settings for a printer of config/printers.yaml, set on the dashboard
+                    # or by printsrv-setup.exe (driver upload + link)
+                    for q in printers:
+                        if str(q["name"]) == str(p.get("name")):
+                            for k in ("windows_mode", "windows_driver"):
+                                if k in p:
+                                    q[k] = p[k]
+                    continue
                 if str(p.get("name")) not in names:
                     p["dashboard"] = True
                     printers.append(p)

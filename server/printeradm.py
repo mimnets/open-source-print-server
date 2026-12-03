@@ -136,7 +136,8 @@ def op_printer_add(req):
         fcntl.flock(lock, fcntl.LOCK_EX)
         local = _load_local()
         code, _ = _run(["lpstat", "-p", name], timeout=20)
-        if code == 0 or name in _repo_names() or any(str(p.get("name")) == name for p in local):
+        if code == 0 or name in _repo_names() or any(str(p.get("name")) == name and not p.get("override")
+                                                     for p in local):
             raise ValueError(f"A printer named {name} already exists.")
         entry = {
             "name": name,
@@ -172,12 +173,51 @@ def op_printer_add(req):
     return {"message": f"Printer {name} added.{warn} PCs get it the next time they run the Windows setup."}
 
 
+def op_printer_windows(req):
+    """Change how Windows PCs connect to a printer: smb (vendor driver from the server) or ipp."""
+    name = str(req.get("name", "")).strip()
+    win_mode = str(req.get("windows_mode", ""))
+    win_driver = _clean(req.get("windows_driver"), 120)
+    if win_mode not in ("smb", "ipp", "none"):
+        raise ValueError("Windows mode must be smb, ipp or none.")
+    if win_mode == "smb" and win_driver not in windows_drivers():
+        raise ValueError(f"Windows driver '{win_driver}' is not registered on the server yet.")
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        local = _load_local()
+        own = [p for p in local if str(p.get("name")) == name and not p.get("override")]
+        if own:
+            entry = own[0]
+        elif name in _repo_names():
+            # printer of config/printers.yaml: keep that file as it is, store an override
+            entry = next((p for p in local if str(p.get("name")) == name and p.get("override")), None)
+            if entry is None:
+                entry = {"name": name, "override": True}
+                local.append(entry)
+        else:
+            raise ValueError(f"No printer named {name}.")
+        entry["windows_mode"] = win_mode
+        if win_mode == "smb":
+            entry["windows_driver"] = win_driver
+        else:
+            entry.pop("windows_driver", None)
+        _save_local(local)
+        msg = f"{name}: Windows PCs now use " + (f"the driver '{win_driver}' from the server." if win_mode == "smb"
+                                                  else "Windows' own IPP driver." if win_mode == "ipp" else "nothing.")
+        if win_mode == "smb":
+            code, out = _run([os.path.join(REPO, "server", "register-drivers.sh"), "--bind-only"], timeout=120)
+            if f"{name}  ->" not in out:
+                raise RuntimeError("Saved, but the driver could not be attached: " + _tail(out, 3))
+        _reload_samba()
+    return {"message": msg + " PCs get it the next time they run the setup."}
+
+
 def op_printer_remove(req):
     name = str(req.get("name", "")).strip()
     with open(LOCK, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         local = _load_local()
-        if not any(str(p.get("name")) == name for p in local) or name in _repo_names():
+        if not any(str(p.get("name")) == name and not p.get("override") for p in local) or name in _repo_names():
             raise ValueError(f"{name} was not added on the dashboard; it can only be changed in config/printers.yaml.")
         _save_local([p for p in local if str(p.get("name")) != name])
         _run(["lpadmin", "-x", name], timeout=30)
@@ -193,4 +233,5 @@ def op_drivers_register(_req):
 
 
 OPS = {"windrivers": op_windrivers, "models": op_models, "printer_add": op_printer_add,
-       "printer_remove": op_printer_remove, "drivers_register": op_drivers_register}
+       "printer_remove": op_printer_remove, "drivers_register": op_drivers_register,
+       "printer_windows": op_printer_windows}

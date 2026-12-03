@@ -1,0 +1,65 @@
+# printsrv-setup.exe
+
+A small Windows program (Rust, about 700 KB) for the printsrv print server. It is included in the
+dashboard's Windows setup ZIP (PC setup page) together with `site.ini`, which holds the server's
+name and IP and the fingerprint of the dashboard's HTTPS certificate.
+
+## Logins it uses
+
+| Login | What for | Where it comes from |
+|---|---|---|
+| Windows administrator | changing printers and policies on this PC | the "Yes" in the Windows prompt at start |
+| printsrv user | printing from this PC | dashboard > Users; asked only if the Windows login does not work on the server, then saved in Windows |
+| dashboard login (e.g. `admin`) | "Printer drivers" tab: register a driver and link it to a printer | `set-password.sh` / install |
+| print-admin | "Printer drivers" tab: upload driver files to `\\server\print$` | `add-user.sh --printadmin <name>` (badge **print admin** on Users) |
+
+## Tab "Set up this PC" (every PC)
+
+1. **Checks.**
+   - Finds the server (by name, then by IP, port 445).
+   - Gets the current printer list from the dashboard (`/api/pc-setup`). Without the server it
+     falls back to `printers.csv`.
+   - Checks that each printer's Windows driver is on the server, and tests the login.
+2. **Login.** If the login does not work, it shows username and password boxes. It tests the login
+   and saves it in Windows Credential Manager.
+3. **Setup.** The same steps as `setup-printers.ps1`:
+   - optionally removes the old printsrv setup first (ticked automatically after an unfinished run)
+   - sets the Point and Print policy
+   - removes printers that changed on the server
+   - adds the printers for all users, and the IPP printers with Windows' own driver
+   - sets the default printer and the scan drive
+4. **What to do now.** It lists the next steps, or for each problem what to do about it.
+
+## Tab "Printer drivers (admin)" (once per printer)
+
+1. Dashboard login.
+2. Choose the printer.
+3. Choose the driver: one installed on this PC, or **Install from .inf** (the vendor's driver
+   folder; it installs the model with `pnputil` and `Add-PrinterDriver`).
+4. Print-admin login (only needed when the server does not have the driver yet).
+5. **Upload and link.** It copies the files and manifest to `\\server\print$`, then registers the
+   driver (`/api/drivers/register`) and links it to the printer
+   (`/api/printers/<name>/windows`). After that, every PC gets the driver with "Set up this PC".
+   **Use Windows' own IPP driver** switches a printer back to the built-in driver.
+
+`printsrv-setup.exe --admin` opens this tab directly.
+
+Logs: `C:\ProgramData\VCL-Printers\setup-exe-*.log` and `drivers-*.log`.
+
+## Build (Windows)
+
+```powershell
+# once: Rust with the GNU toolchain (no Visual Studio needed)
+#   https://rustup.rs  ->  rustup-init.exe -y --default-host x86_64-pc-windows-gnu --profile minimal
+cargo build --release --manifest-path windows\installer\Cargo.toml
+copy windows\installer\target\release\printsrv-setup.exe windows\printsrv-setup.exe
+```
+
+Commit `windows/printsrv-setup.exe`. After `sudo /opt/printsrv/server/update.sh`, the dashboard puts
+it into the ZIP. The server also needs that update for the `/api/...` calls.
+
+Tests. The program asks for administrator rights; for tests, build without that request:
+
+```powershell
+$env:PRINTSRV_AS_INVOKER = "1"; cargo test --manifest-path windows\installer\Cargo.toml --target-dir windows\installer\target\test
+```

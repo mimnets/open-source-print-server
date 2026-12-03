@@ -29,7 +29,7 @@ if not "%SERVER_IP%"=="" (
 echo.
 rem Drop any old connection so Windows uses the saved login right away
 net use \\%SERVER%\IPC$ /delete /y >nul 2>&1
-net use \\%SERVER%\IPC$ >nul 2>&1
+net use \\%SERVER%\IPC$ /persistent:no <nul >nul 2>&1
 if errorlevel 1 (
   echo WARNING: could not log in to %SERVER% - check the username/password and try again.
 ) else (

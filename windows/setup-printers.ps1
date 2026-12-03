@@ -17,6 +17,12 @@
   For people who log in to Windows with a Microsoft account (email): saves their printsrv
   username/password with cmdkey so Windows does not ask again. Run this part as that person.
 
+.PARAMETER Reset
+  Clean out an old or broken printsrv setup first, then set up fresh: removes printsrv
+  printers and their ports (by name, by IP and "(printsrv)"), stuck print jobs, old saved
+  printsrv logins and open connections. Done automatically when the last run did not finish.
+  reset-printers.bat does the same.
+
 .PARAMETER Remove
   Remove the printsrv printers again (rollback to PaperCut).
 
@@ -35,7 +41,8 @@ param(
   [string]$ScanDrive = "S",                                    # "" = no scan drive
   [string]$User,
   [string]$Pass,
-  [switch]$Remove
+  [switch]$Remove,
+  [switch]$Reset               # clean out the old setup first (automatic after an unfinished run)
 )
 
 # Server name/IP from the dashboard download (site.ini next to this script). Without it:
@@ -87,11 +94,19 @@ try {
 $ErrorActionPreference = "Stop"
 $LogDir = "C:\ProgramData\VCL-Printers"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+# Did the last setup on this PC stop half-way (window closed, stuck, error)? Then its leftovers
+# are cleaned out below. Finished runs end with "SUCCESS" or "FINISHED WITH" in their log.
+$flag = Join-Path $LogDir "setup-unfinished.flag"
+$lastLog = Get-ChildItem -Path $LogDir -Filter "setup-*.log" -ErrorAction SilentlyContinue |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$unfinished = (Test-Path $flag) -or
+  ($lastLog -and -not (Select-String -Path $lastLog.FullName -Pattern 'SUCCESS - |FINISHED WITH' -Quiet))
 $Log = Join-Path $LogDir ("setup-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
 Start-Transcript -Path $Log | Out-Null
 $failures = 0
 
-function Say-Step($msg) { Write-Host ""; Write-Host "==> $msg" -ForegroundColor Cyan }
+$script:stepNo = 0
+function Say-Step($msg) { $script:stepNo++; Write-Host ""; Write-Host "==> Step $($script:stepNo): $msg" -ForegroundColor Cyan }
 function Say-OK($msg)   { Write-Host "  OK    $msg" -ForegroundColor Green }
 function Say-Warn($msg) { Write-Host "  WARN  $msg" -ForegroundColor Yellow }
 function Say-Fail($msg) { Write-Host "  FAIL  $msg" -ForegroundColor Red; $script:failures++ }
@@ -108,6 +123,77 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 if (-not $isAdmin) {
   Write-Host "Please run as Administrator (right-click setup-printers.bat > Run as administrator)." -ForegroundColor Red
   Stop-Transcript | Out-Null; exit 1
+}
+
+if (-not $Remove) {
+  Set-Content -Path $flag -Value (Get-Date) -ErrorAction SilentlyContinue
+  Write-Host ""
+  Write-Host "=================================================================" -ForegroundColor Cyan
+  Write-Host "  printsrv printer setup for this PC" -ForegroundColor Cyan
+  Write-Host "=================================================================" -ForegroundColor Cyan
+  Write-Host "  What happens (1-3 minutes):"
+  Write-Host "    - an old or unfinished printsrv setup is cleaned out (if any)"
+  Write-Host "    - the print server is found and your print login is checked"
+  Write-Host "    - the printers are added for every user of this PC"
+  Write-Host "    - the default printer and the scan drive (${ScanDrive}:) are set"
+  Write-Host "  What you do:"
+  Write-Host "    - if asked, type the printsrv USERNAME and PASSWORD from the dashboard (Users page)"
+  Write-Host "    - do not close this window; do not click into it while it works"
+  Write-Host "  Printers: $((@($Queues) + @($IppQueues)) -join ', ')"
+  Write-Host "=================================================================" -ForegroundColor Cyan
+}
+
+# --- Clean out an old / unfinished setup ---------------------------------------
+function Test-IsPrintsrv([string]$text) {
+  if (-not $text) { return $false }
+  foreach ($h in @($Server, "$Server.local", $ServerIP) | Where-Object { $_ } | Select-Object -Unique) {
+    if ($text -match ('(^|[\\/,@])' + [regex]::Escape($h) + '([\\/,:]|$)')) { return $true }
+  }
+  return ($text -like '*(printsrv)')
+}
+if (($Reset -or $unfinished) -and -not $Remove) {
+  if ($Reset) { Say-Step "Reset: removing the old printsrv setup on this PC" }
+  else        { Say-Step "The last setup on this PC did not finish - cleaning up its leftovers first" }
+
+  # Stuck print jobs (they also make removing a printer hang)
+  Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
+  Get-ChildItem "$env:SystemRoot\System32\spool\PRINTERS" -File -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+  Start-Service -Name Spooler
+  Start-Sleep -Seconds 2
+  Say-OK "print spooler emptied (stuck jobs removed)"
+
+  # Printer connections for all users (printui /ga) - also the half-added ones
+  $connKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Connections"
+  foreach ($k in @(Get-ChildItem $connKey -ErrorAction SilentlyContinue)) {
+    $parts = $k.PSChildName -split ','        # ",,server,QUEUE"
+    if ($parts.Count -ge 4 -and (Test-IsPrintsrv "\\$($parts[2])\")) {
+      $unc = "\\$($parts[2])\$($parts[3])"
+      & rundll32.exe printui.dll,PrintUIEntry /gd /n"$unc" /q
+      Say-OK "removed connection for all users: $unc"
+    }
+  }
+  # Printers of this user and local IPP printers that point to printsrv
+  foreach ($pr in @(Get-Printer -ErrorAction SilentlyContinue)) {
+    if ((Test-IsPrintsrv $pr.Name) -or (Test-IsPrintsrv $pr.PortName) -or (Test-IsPrintsrv $pr.ComputerName)) {
+      try { Remove-Printer -Name $pr.Name -ErrorAction Stop; Say-OK "removed printer: $($pr.Name)" }
+      catch { Say-Warn "could not remove $($pr.Name): $($_.Exception.Message)" }
+    }
+  }
+  # Their ports
+  foreach ($pt in @(Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { Test-IsPrintsrv $_.Name })) {
+    try { Remove-PrinterPort -Name $pt.Name -ErrorAction Stop; Say-OK "removed port: $($pt.Name)" } catch { }
+  }
+  # Old saved logins (a wrong saved password makes every printer ask or fail) - asked again below
+  foreach ($h in @($Server, "$Server.local", $ServerIP) | Where-Object { $_ } | Select-Object -Unique) {
+    & cmd.exe /c "cmdkey /delete:$h >nul 2>&1"
+    if ($LASTEXITCODE -eq 0) { Say-OK "removed old saved login for $h" }
+  }
+  # Open connections with old credentials (Windows error 1219)
+  foreach ($m in @(Get-SmbMapping -ErrorAction SilentlyContinue | Where-Object { Test-IsPrintsrv $_.RemotePath })) {
+    try { Remove-SmbMapping -RemotePath $m.RemotePath -Force -ErrorAction Stop } catch { }
+  }
+  Say-OK "old printsrv setup removed - setting up fresh"
 }
 
 # --- Find the server --------------------------------------------------------
@@ -202,15 +288,25 @@ if ($User) {
 # Printing works without a password prompt only if this Windows user can log in to printsrv:
 # same username + password as on printsrv, or a saved login (Microsoft account / PIN users).
 # Test it now and, if needed, ask once and save it - instead of failing at "Checking each printer".
+# "net use" runs hidden, with no keyboard and a time limit: when the login is refused it
+# would otherwise ask "Enter the user name for ..." invisibly and the setup looks stuck.
+function Invoke-NetUse([string]$NetArgs, [int]$Seconds = 20) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo "net.exe", $NetArgs
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  $proc.StandardInput.Close()
+  if (-not $proc.WaitForExit($Seconds * 1000)) { try { $proc.Kill() } catch { }; return 999 }
+  return $proc.ExitCode
+}
 function Test-ServerLogin {
-  # via cmd: in Windows PowerShell 5.1 a native command's error text + "Stop" would end the script
-  & cmd.exe /c "net use \\$target\IPC$ /delete /y >nul 2>&1"
-  & cmd.exe /c "net use \\$target\IPC$ >nul 2>&1"
-  $okLogin = ($LASTEXITCODE -eq 0)
-  & cmd.exe /c "net use \\$target\IPC$ /delete /y >nul 2>&1"
+  [void](Invoke-NetUse "use \\$target\IPC$ /delete /y")
+  $okLogin = ((Invoke-NetUse "use \\$target\IPC$ /persistent:no") -eq 0)
+  [void](Invoke-NetUse "use \\$target\IPC$ /delete /y")
   return $okLogin
 }
 Say-Step "Login to $Server for Windows user $env:USERNAME"
+Write-Host "  ...   testing the login (max. 20 seconds)"
 if (Test-ServerLogin) {
   Say-OK "this Windows user can log in to $Server"
 } else {
@@ -367,10 +463,18 @@ if ($ScanDrive) {
 
 # --- Result -----------------------------------------------------------------
 Write-Host ""
+Remove-Item -Path $flag -ErrorAction SilentlyContinue
 if ($failures -eq 0) {
-  Write-Host "SUCCESS - all printers are set up. Print a test page to check." -ForegroundColor Green
+  Write-Host "SUCCESS - all printers are set up." -ForegroundColor Green
+  Write-Host ""
+  Write-Host "Next:" -ForegroundColor Cyan
+  Write-Host "  1. Print a test page: Settings > Bluetooth & devices > Printers > (printer) > Print test page."
+  Write-Host "  2. Sign out of Windows and in again: drive ${ScanDrive}: shows the scan folder."
+  Write-Host "  3. Any time later: double-click check-printers.bat - it shows ALL OK or what is wrong."
 } else {
   Write-Host "FINISHED WITH $failures PROBLEM(S). See the log: $Log" -ForegroundColor Red
+  Write-Host "Fix: run setup-printers.bat again (it cleans up and retries). Still failing?" -ForegroundColor Yellow
+  Write-Host "     Double-click reset-printers.bat, or send a photo of this window to the IT person." -ForegroundColor Yellow
   Write-Host "Tip: if Windows asks for a password, the user's Windows password must match the one on printsrv," -ForegroundColor Yellow
   Write-Host "     or run: setup-printers.bat -User <name> -Pass <password>" -ForegroundColor Yellow
 }
