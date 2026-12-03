@@ -310,6 +310,11 @@ fn last_run_unfinished() -> bool {
 }
 
 fn login_works(target: &str) -> bool {
+    let t = target.to_string();
+    win::with_timeout(30, move || login_works_inner(&t)).unwrap_or(false)
+}
+
+fn login_works_inner(target: &str) -> bool {
     win::disconnect_ipc(target);
     let ok = win::connect_ipc(target, None, None) == 0;
     win::disconnect_ipc(target);
@@ -440,7 +445,7 @@ fn check_drivers(cfg: &Config, target: &str, r: &mut Reporter, after_login: bool
         r.ok("no vendor drivers needed (all printers use Windows' own IPP driver)");
         return true;
     }
-    match win::server_drivers(target) {
+    match win::server_drivers_timeout(target, 20) {
         Ok(list) => {
             let mut all = true;
             for p in cfg.smb() {
@@ -590,6 +595,15 @@ fn set_policy(cfg: &Config, r: &mut Reporter) {
     }
 }
 
+/// The name this printer has on this PC: \\server\NAME, or NAME (printsrv) (IPP, also the
+/// fallback when the server's driver did not work).
+fn installed_name(p: &Printer, target: &str, have: &[String]) -> Option<String> {
+    let unc = format!(r"\\{target}\{}", p.name);
+    let ipp = format!("{} (printsrv)", p.name);
+    let order = if p.mode == "smb" { [unc, ipp] } else { [ipp, unc] };
+    order.into_iter().find(|n| have.contains(&n.to_lowercase()))
+}
+
 /// Removes old direct printers - each only if the same printer now works through printsrv.
 fn remove_direct_printers(cfg: &Config, target: &str, direct: &[(String, String)], r: &mut Reporter) {
     if direct.is_empty() {
@@ -599,11 +613,10 @@ fn remove_direct_printers(cfg: &Config, target: &str, direct: &[(String, String)
     let have: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
     for (local, srv) in direct {
         let Some(p) = cfg.printers.iter().find(|p| &p.name == srv) else { continue };
-        let via = if p.mode == "smb" { format!(r"\\{target}\{}", p.name) } else { format!("{} (printsrv)", p.name) };
-        if !have.contains(&via.to_lowercase()) {
+        let Some(via) = installed_name(p, target, &have) else {
             r.warn(format!("kept \"{local}\": {srv} is not set up through printsrv yet"));
             continue;
-        }
+        };
         match win::remove_printer(local) {
             Ok(()) => r.ok(format!("removed \"{local}\" - use \"{via}\" instead")),
             Err(e) => r.warn(format!("could not remove \"{local}\": {}", win::err_text(e))),
@@ -611,8 +624,10 @@ fn remove_direct_printers(cfg: &Config, target: &str, direct: &[(String, String)
     }
     // the default printer may have been one of them
     if let Some(p) = cfg.printers.iter().find(|p| p.default) {
-        let name = if p.mode == "smb" { format!(r"\\{target}\{}", p.name) } else { format!("{} (printsrv)", p.name) };
-        let _ = win::set_default_printer(&name);
+        let have: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
+        if let Some(name) = installed_name(p, target, &have) {
+            let _ = win::set_default_printer(&name);
+        }
     }
 }
 
@@ -627,7 +642,7 @@ fn remove_stale(cfg: &Config, r: &mut Reporter) {
         let n = p.name.to_lowercase();
         let is_unc = n.starts_with(r"\\");
         let stale = if let Some(q) = n.strip_suffix(" (printsrv)") {
-            !ipp.iter().any(|x| x == q)
+            !ipp.iter().any(|x| x == q) && !smb.iter().any(|x| x == q)
         } else if is_unc && is_printsrv(&p.name, &hosts) {
             let q = n.rsplit('\\').next().unwrap_or("");
             !smb.iter().any(|x| x == q)
@@ -652,10 +667,13 @@ fn remove_stale(cfg: &Config, r: &mut Reporter) {
     }
 }
 
-fn add_smb_printers(cfg: &Config, target: &str, skip: &[String], r: &mut Reporter) {
+/// Adds the "driver from the server" printers. Returns the ones that did not work: they are
+/// added with Windows' own IPP driver instead, so they print anyway.
+fn add_smb_printers(cfg: &Config, target: &str, skip: &[String], r: &mut Reporter) -> Vec<String> {
+    let mut failed: Vec<String> = skip.to_vec();
     let list: Vec<&Printer> = cfg.smb().filter(|p| !skip.contains(&p.name)).collect();
     if list.is_empty() {
-        return;
+        return failed;
     }
     r.step("Adding the printers for all users of this PC");
     let other = if target == cfg.server { cfg.ip.as_str() } else { cfg.server.as_str() };
@@ -678,16 +696,27 @@ fn add_smb_printers(cfg: &Config, target: &str, skip: &[String], r: &mut Reporte
         let unc = format!(r"\\{target}\{}", p.name);
         if !have.contains(&unc.to_lowercase()) {
             if let Err(e) = win::add_connection(&unc) {
-                r.fail(format!("{unc}: {}", win::err_text(e)));
+                r.warn(format!("{unc}: {}", win::err_text(e)));
                 r.info(format!("   {}", hint_for(e)));
+                r.info(format!("   {} is added with Windows' own driver instead (below), so it prints anyway.", p.name));
+                printui(&["/gd", &format!("/n{unc}"), "/q"]); // no half-added entry
+                failed.push(p.name.clone());
                 continue;
             }
         }
         match win::printer_driver(&unc) {
-            Ok(d) => r.ok(format!("{unc}  (driver: {d})")),
-            Err(e) => r.fail(format!("{unc}: {}", win::err_text(e))),
+            Ok(d) => {
+                r.ok(format!("{unc}  (driver: {d})"));
+                // a fallback from an earlier run is not needed any more
+                let _ = win::remove_printer(&format!("{} (printsrv)", p.name));
+            }
+            Err(e) => {
+                r.warn(format!("{unc}: {}", win::err_text(e)));
+                failed.push(p.name.clone());
+            }
         }
     }
+    failed
 }
 
 fn hint_for(code: u32) -> &'static str {
@@ -696,13 +725,36 @@ fn hint_for(code: u32) -> &'static str {
         1797 | 3019 => "What to do: the driver is not on the server - upload it (dashboard > Add printer > driver upload).",
         1260 => "What to do: Windows blocked the driver - run this setup again; if it repeats, use IPP for this printer (dashboard).",
         1801 => "What to do: the printer is not shared on the server - check it on the dashboard (Printers).",
+        10 => "Windows refused the driver package from the server (error 10). Fix for all PCs: tab 'Printer drivers (admin)' > Upload and link again, or choose 'Use Windows' own IPP driver'.",
         0x6D1 | 1722 | 1726 => "What to do: the print service did not answer - restart this PC and run the setup again.",
         _ => "What to do: run this setup again; if it repeats, send a photo of this window to the IT person.",
     }
 }
 
-fn add_ipp_printers(cfg: &Config, target: &str, r: &mut Reporter) {
-    let list: Vec<&Printer> = cfg.ipp().collect();
+/// Leftovers of removed IPP printers: Windows keeps the hidden device (SWD\IPP\<uuid>) and its
+/// port, and then refuses to add the same printer again ("The specified printer already exists").
+const CLEAR_IPP_ORPHANS: &str = r#"function Clear-IppOrphans {
+  $root = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\WSD Port\Ports'
+  $used = @(Get-Printer -EA SilentlyContinue | ForEach-Object { $_.PortName })
+  $keep = @()
+  foreach ($k in @(Get-ChildItem $root -EA SilentlyContinue)) {
+    $v = Get-ItemProperty $k.PSPath
+    if (-not $v.'IPP PortId') { continue }
+    if ($used -contains $k.PSChildName) { $keep += [string]$v.'Printer UUID'; continue }
+    Remove-PrinterPort -Name $k.PSChildName -EA SilentlyContinue
+    'CLEARED port ' + $k.PSChildName
+  }
+  foreach ($d in @(Get-PnpDevice -EA SilentlyContinue | Where-Object { $_.InstanceId -like 'SWD\IPP\*' })) {
+    if ($keep -contains ($d.InstanceId -split '\\')[-1]) { continue }
+    pnputil /remove-device "$($d.InstanceId)" | Out-Null
+    'CLEARED device ' + $d.FriendlyName
+  }
+}
+"#;
+
+fn add_ipp_printers(cfg: &Config, target: &str, fallback: &[String], r: &mut Reporter) {
+    let list: Vec<&Printer> =
+        cfg.printers.iter().filter(|p| p.mode == "ipp" || fallback.contains(&p.name)).collect();
     if list.is_empty() {
         return;
     }
@@ -713,11 +765,13 @@ fn add_ipp_printers(cfg: &Config, target: &str, r: &mut Reporter) {
         r.info(format!("adding {name} (can take up to a minute) ..."));
         let script = format!(
             "$ErrorActionPreference='Stop'; $name='{name}'; $url='{url}'
+{CLEAR_IPP_ORPHANS}
 try {{
   if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
     try {{ Add-Printer -Name $name -IppURL $url }}
     catch {{
       Start-Sleep -Seconds 5
+      if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{ Clear-IppOrphans; Start-Sleep -Seconds 3; try {{ Add-Printer -Name $name -IppURL $url }} catch {{}} }}
       if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
         $same = Get-Printer -EA SilentlyContinue | Where-Object {{ $_.PortName -eq $url -or $_.PortName -like '*/printers/{q}' }} | Select-Object -First 1
         if ($same) {{ Rename-Printer -Name $same.Name -NewName $name; 'RENAMED ' + $same.Name }} else {{ throw }}
@@ -730,6 +784,9 @@ try {{
         );
         let res = win::powershell(&script, 180);
         let out = res.output;
+        if out.lines().any(|l| l.starts_with("CLEARED ")) {
+            r.ok("removed leftovers of an earlier IPP printer");
+        }
         if let Some(l) = out.lines().find(|l| l.starts_with("RENAMED ")) {
             r.warn(format!("renamed '{}' to '{name}'", &l[8..]));
         }
@@ -747,7 +804,10 @@ try {{
 
 fn set_default(cfg: &Config, target: &str, r: &mut Reporter) {
     let Some(p) = cfg.printers.iter().find(|p| p.default) else { return };
-    let name = if p.mode == "smb" { format!(r"\\{target}\{}", p.name) } else { format!("{} (printsrv)", p.name) };
+    let have: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
+    let name = installed_name(p, target, &have).unwrap_or_else(|| {
+        if p.mode == "smb" { format!(r"\\{target}\{}", p.name) } else { format!("{} (printsrv)", p.name) }
+    });
     r.step(format!("Default printer = {}", p.name));
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let _ = hkcu
@@ -830,7 +890,7 @@ pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: boo
     // Drivers: now with the login
     r.step("Checking the printer drivers on the server");
     let mut skip = vec![];
-    if let Ok(list) = win::server_drivers(target) {
+    if let Ok(list) = win::server_drivers_timeout(target, 20) {
         for p in cfg.smb() {
             if !p.driver.is_empty() && !list.iter().any(|d| d.eq_ignore_ascii_case(&p.driver)) {
                 skip.push(p.name.clone());
@@ -845,8 +905,8 @@ pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: boo
     set_policy(cfg, r);
     remove_stale(cfg, r);
     restart_spooler(r, false);
-    add_smb_printers(cfg, target, &skip, r);
-    add_ipp_printers(cfg, target, r);
+    let fallback = add_smb_printers(cfg, target, &skip, r);
+    add_ipp_printers(cfg, target, &fallback, r);
     set_default(cfg, target, r);
     set_scan_drive(cfg, target, r);
     if remove_direct {

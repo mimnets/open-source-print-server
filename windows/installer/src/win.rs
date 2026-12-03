@@ -97,6 +97,22 @@ pub fn delete_login(target: &str) -> bool {
 
 // ---------------------------------------------------------------- printers
 
+/// Runs `f` on its own thread and gives up after `secs` (None). Windows calls to a server that
+/// does not answer properly (RPC, network logins) can block for minutes; the window must not.
+pub fn with_timeout<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(secs)).ok()
+}
+
+/// server_drivers with a time limit (error 1460 = timeout).
+pub fn server_drivers_timeout(host: &str, secs: u64) -> Result<Vec<String>, u32> {
+    let h = host.to_string();
+    with_timeout(secs, move || server_drivers(&h)).unwrap_or(Err(1460))
+}
+
 /// Names of the Windows x64 printer drivers installed on a print server (`\\host`).
 pub fn server_drivers(host: &str) -> Result<Vec<String>, u32> {
     let name = w(&format!(r"\\{host}"));

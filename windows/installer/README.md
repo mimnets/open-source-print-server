@@ -33,6 +33,14 @@ name and IP and the fingerprint of the dashboard's HTTPS certificate.
      printer works. A box in the window lets you keep them.
 4. **What to do now.** It lists the next steps, or for each problem what to do about it.
 
+If a printer with the driver from the server cannot be added (for example error 10, "The
+environment is incorrect"), the setup adds it with Windows' own IPP driver instead, so it still
+prints, and says so. The next run tries the server's driver again. To fix it for every PC, upload
+the driver again in tab "Printer drivers (admin)", or switch that printer to Windows' own IPP driver.
+
+When an IPP printer was removed earlier, Windows keeps a hidden device for it and then refuses to
+add it again ("The specified printer already exists"). The setup removes such leftovers and tries again.
+
 ## Tab "Scan folders"
 
 - **Check scan folders:** drive `S:`, the scan share (can this user open, save and delete files),

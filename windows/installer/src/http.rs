@@ -35,6 +35,16 @@ impl Drop for Api {
     }
 }
 
+fn ipv4_of(host: &str) -> String {
+    use std::net::ToSocketAddrs;
+    (host, 0)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.find(|x| x.is_ipv4()))
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|| host.to_string())
+}
+
 pub struct Reply {
     pub status: u32,
     pub body: String,
@@ -59,7 +69,9 @@ impl Api {
                 return Err(err_text(last()));
             }
             WinHttpSetTimeouts(session, 5000, 5000, 30000, 200_000);
-            let h = w(host);
+            // IPv4 address: a name can resolve to an IPv6 address first, which the dashboard does
+            // not listen on (browsers fall back to IPv4 by themselves, WinHTTP does not)
+            let h = w(&ipv4_of(host));
             let connect = WinHttpConnect(session, h.as_ptr(), port, 0);
             if connect.is_null() {
                 let e = last();
@@ -111,7 +123,7 @@ impl Api {
         {
             let e = last();
             return Err(match e {
-                12029 | 12002 => "the dashboard does not answer (port closed or server off)".into(),
+                12029 | 12002 => format!("the dashboard does not answer (port closed or server off; {})", err_text(e)),
                 _ => err_text(e),
             });
         }
