@@ -84,6 +84,12 @@ impl Reporter {
         }
         self.send(Msg::Line(self.pane, k, text));
     }
+    /// A detail for the log file, not shown in the window.
+    pub fn log_only(&mut self, t: &str) {
+        if let Some(f) = self.log.as_mut() {
+            let _ = writeln!(f, "     {t}");
+        }
+    }
     pub fn step(&mut self, t: impl Into<String>) { self.line(Kind::Step, t) }
     pub fn ok(&mut self, t: impl Into<String>) { self.line(Kind::Ok, t) }
     pub fn warn(&mut self, t: impl Into<String>) { self.line(Kind::Warn, t) }
@@ -725,6 +731,7 @@ fn hint_for(code: u32) -> &'static str {
         1797 | 3019 => "What to do: the driver is not on the server - upload it (dashboard > Add printer > driver upload).",
         1260 => "What to do: Windows blocked the driver - run this setup again; if it repeats, use IPP for this printer (dashboard).",
         1801 => "What to do: the printer is not shared on the server - check it on the dashboard (Printers).",
+        87 => "Windows and the server did not agree on the printer connection (error 87) - the printer is added with Windows' own driver instead.",
         10 => "Windows refused the driver package from the server (error 10). Fix for all PCs: tab 'Printer drivers (admin)' > Upload and link again, or choose 'Use Windows' own IPP driver'.",
         0x6D1 | 1722 | 1726 => "What to do: the print service did not answer - restart this PC and run the setup again.",
         _ => "What to do: run this setup again; if it repeats, send a photo of this window to the IT person.",
@@ -762,16 +769,31 @@ fn add_ipp_printers(cfg: &Config, target: &str, fallback: &[String], r: &mut Rep
     for p in list {
         let name = format!("{} (printsrv)", p.name);
         let url = format!("http://{target}:631/printers/{}", p.name);
+        // the other address of the server (IP or name), tried if the first one is refused
+        let other = if target == cfg.server && !cfg.ip.is_empty() { cfg.ip.as_str() } else { cfg.server.as_str() };
+        let url2 = format!("http://{other}:631/printers/{}", p.name);
         r.info(format!("adding {name} (can take up to a minute) ..."));
         let script = format!(
-            "$ErrorActionPreference='Stop'; $name='{name}'; $url='{url}'
+            "$ErrorActionPreference='Stop'; $name='{name}'; $url='{url}'; $url2='{url2}'
 {CLEAR_IPP_ORPHANS}
+function Show-Diag($e) {{
+  'DIAG error: ' + $e.Exception.Message + ' | id ' + $e.FullyQualifiedErrorId + ' | hresult ' + ('0x{{0:X8}}' -f $e.Exception.HResult)
+  Get-Printer -EA SilentlyContinue | ForEach-Object {{ 'DIAG printer: ' + $_.Name + ' | ' + $_.PortName + ' | ' + $_.DriverName + ' | ' + $_.PrinterStatus }}
+  Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers' -EA SilentlyContinue | ForEach-Object {{ 'DIAG spooler entry: ' + $_.PSChildName }}
+  Get-PnpDevice -EA SilentlyContinue | Where-Object {{ $_.InstanceId -like 'SWD\\IPP\\*' -or $_.InstanceId -like 'SWD\\PRINTENUM\\*' -or $_.InstanceId -like '*IPP*' }} | ForEach-Object {{ 'DIAG device: ' + $_.Status + ' | ' + $_.InstanceId + ' | ' + $_.FriendlyName }}
+  Get-PrinterPort -EA SilentlyContinue | Where-Object {{ $_.Name -like 'WSD*' -or $_.Description -like '*IPP*' }} | ForEach-Object {{ 'DIAG port: ' + $_.Name + ' | ' + $_.Description }}
+}}
 try {{
   if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
     try {{ Add-Printer -Name $name -IppURL $url }}
     catch {{
+      Show-Diag $_
       Start-Sleep -Seconds 5
-      if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{ Clear-IppOrphans; Start-Sleep -Seconds 3; try {{ Add-Printer -Name $name -IppURL $url }} catch {{}} }}
+      foreach ($u in @($url, $url2)) {{
+        if (Get-Printer -Name $name -EA SilentlyContinue) {{ break }}
+        Clear-IppOrphans; Start-Sleep -Seconds 3
+        try {{ Add-Printer -Name $name -IppURL $u; 'URL ' + $u }} catch {{ 'DIAG retry ' + $u + ': ' + $_.Exception.Message }}
+      }}
       if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
         $same = Get-Printer -EA SilentlyContinue | Where-Object {{ $_.PortName -eq $url -or $_.PortName -like '*/printers/{q}' }} | Select-Object -First 1
         if ($same) {{ Rename-Printer -Name $same.Name -NewName $name; 'RENAMED ' + $same.Name }} else {{ throw }}
@@ -784,6 +806,10 @@ try {{
         );
         let res = win::powershell(&script, 180);
         let out = res.output;
+        // details for the log file only (what Windows had when it refused)
+        for l in out.lines().filter(|l| l.starts_with("DIAG ") || l.starts_with("CLEARED ") || l.starts_with("URL ")) {
+            r.log_only(l);
+        }
         if out.lines().any(|l| l.starts_with("CLEARED ")) {
             r.ok("removed leftovers of an earlier IPP printer");
         }
