@@ -738,26 +738,70 @@ fn hint_for(code: u32) -> &'static str {
     }
 }
 
-/// Leftovers of removed IPP printers: Windows keeps the hidden device (SWD\IPP\<uuid>) and its
-/// port, and then refuses to add the same printer again ("The specified printer already exists").
-const CLEAR_IPP_ORPHANS: &str = r#"function Clear-IppOrphans {
-  $root = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\WSD Port\Ports'
-  $used = @(Get-Printer -EA SilentlyContinue | ForEach-Object { $_.PortName })
-  $keep = @()
-  foreach ($k in @(Get-ChildItem $root -EA SilentlyContinue)) {
-    $v = Get-ItemProperty $k.PSPath
-    if (-not $v.'IPP PortId') { continue }
-    if ($used -contains $k.PSChildName) { $keep += [string]$v.'Printer UUID'; continue }
-    Remove-PrinterPort -Name $k.PSChildName -EA SilentlyContinue
-    'CLEARED port ' + $k.PSChildName
-  }
-  foreach ($d in @(Get-PnpDevice -EA SilentlyContinue | Where-Object { $_.InstanceId -like 'SWD\IPP\*' })) {
-    if ($keep -contains ($d.InstanceId -split '\\')[-1]) { continue }
-    pnputil /remove-device "$($d.InstanceId)" | Out-Null
-    'CLEARED device ' + $d.FriendlyName
+
+/// Repairs the print spooler's own list when it holds printsrv printers that no longer load
+/// ("NAME (printsrv),1" copies left by an interrupted delete, dead IPP ports and devices).
+/// Windows then refuses to add those printers again ("The specified printer already exists"),
+/// and calls to the print server through the spooler time out. Other printers are not touched;
+/// broken ones are only reported.
+const REPAIR_SPOOLER: &str = r#"$ErrorActionPreference = 'Continue'
+$pr = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers'
+$wsd = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\WSD Port\Ports'
+$loaded = @(Get-Printer -EA SilentlyContinue | ForEach-Object { $_.Name })
+Stop-Service Spooler -Force -EA SilentlyContinue
+Start-Sleep -Seconds 2
+foreach ($k in @(Get-ChildItem $pr -EA SilentlyContinue)) {
+  $n = $k.PSChildName
+  if ($loaded -contains $n) { continue }
+  if ($n -like '*(printsrv)*') { Remove-Item $k.PSPath -Recurse -Force -EA SilentlyContinue; 'REMOVED queue ' + $n }
+  else { 'BROKEN ' + $n }
+}
+$ports = @(Get-ChildItem $pr -EA SilentlyContinue | ForEach-Object { [string](Get-ItemProperty $_.PSPath).Port })
+foreach ($k in @(Get-ChildItem $wsd -EA SilentlyContinue)) {
+  if ((Get-ItemProperty $k.PSPath).'IPP PortId' -and ($ports -notcontains $k.PSChildName)) {
+    Remove-Item $k.PSPath -Recurse -Force -EA SilentlyContinue; 'REMOVED port ' + $k.PSChildName
   }
 }
+Remove-Item "$env:SystemRoot\System32\spool\PRINTERS\*" -Force -EA SilentlyContinue
+Start-Service Spooler
+Start-Sleep -Seconds 3
+foreach ($d in @(Get-PnpDevice -EA SilentlyContinue | Where-Object { $_.Status -ne 'OK' -and ($_.InstanceId -like 'SWD\IPP\*' -or $_.InstanceId -like 'SWD\PRINTENUM\WSD-*' -or $_.FriendlyName -like '*(printsrv)*') })) {
+  pnputil /remove-device "$($d.InstanceId)" | Out-Null
+  'REMOVED device ' + $d.FriendlyName
+}
+'SPOOLER ' + (Get-Service Spooler).Status
 "#;
+
+/// printsrv printers in the spooler's list that Windows cannot load (left by an interrupted delete).
+fn spooler_has_ghosts() -> bool {
+    let loaded: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Print\Printers")
+        .map(|k| {
+            k.enum_keys()
+                .flatten()
+                .any(|n| n.to_lowercase().contains("(printsrv)") && !loaded.contains(&n.to_lowercase()))
+        })
+        .unwrap_or(false)
+}
+
+fn repair_spooler(r: &mut Reporter) {
+    r.step("Repairing the print spooler (printsrv printers that no longer load)");
+    let res = win::powershell(REPAIR_SPOOLER, 120);
+    for l in res.output.lines() {
+        if l.starts_with("REMOVED ") {
+            r.log_only(l);
+        } else if let Some(n) = l.strip_prefix("BROKEN ") {
+            r.warn(format!("printer \"{n}\" is broken on this PC (Windows cannot load it) - remove and add it again if it is needed"));
+        }
+    }
+    let removed = res.output.lines().filter(|l| l.starts_with("REMOVED ")).count();
+    if res.output.contains("SPOOLER Running") {
+        r.ok(format!("spooler repaired ({removed} dead entries removed) and running again"));
+    } else {
+        r.fail("the print spooler did not start again - restart this PC, then run this setup again");
+    }
+}
 
 fn add_ipp_printers(cfg: &Config, target: &str, fallback: &[String], r: &mut Reporter) {
     let list: Vec<&Printer> =
@@ -766,7 +810,30 @@ fn add_ipp_printers(cfg: &Config, target: &str, fallback: &[String], r: &mut Rep
         return;
     }
     r.step("Adding the IPP printers (Windows' own driver)");
-    for p in list {
+    let mut todo = list;
+    for pass in 0..2 {
+        let mut refused = vec![];
+        for p in todo {
+            if let Err(msg) = add_ipp_one(cfg, target, p, pass == 0, r) {
+                refused.push(p);
+                if pass == 1 {
+                    r.fail(format!("{} (printsrv): {msg}", p.name));
+                }
+            }
+        }
+        if refused.is_empty() || pass == 1 {
+            break;
+        }
+        r.warn(format!("{} printer(s) refused - repairing the print spooler, then trying again", refused.len()));
+        repair_spooler(r);
+        r.step("Adding the IPP printers again");
+        todo = refused;
+    }
+}
+
+/// Adds one IPP printer. `first`: on failure only a warning (it is tried again after a repair).
+fn add_ipp_one(cfg: &Config, target: &str, p: &Printer, first: bool, r: &mut Reporter) -> Result<(), String> {
+    {
         let name = format!("{} (printsrv)", p.name);
         let url = format!("http://{target}:631/printers/{}", p.name);
         // the other address of the server (IP or name), tried if the first one is refused
@@ -775,7 +842,6 @@ fn add_ipp_printers(cfg: &Config, target: &str, fallback: &[String], r: &mut Rep
         r.info(format!("adding {name} (can take up to a minute) ..."));
         let script = format!(
             "$ErrorActionPreference='Stop'; $name='{name}'; $url='{url}'; $url2='{url2}'
-{CLEAR_IPP_ORPHANS}
 function Show-Diag($e) {{
   'DIAG error: ' + $e.Exception.Message + ' | id ' + $e.FullyQualifiedErrorId + ' | hresult ' + ('0x{{0:X8}}' -f $e.Exception.HResult)
   Get-Printer -EA SilentlyContinue | ForEach-Object {{ 'DIAG printer: ' + $_.Name + ' | ' + $_.PortName + ' | ' + $_.DriverName + ' | ' + $_.PrinterStatus }}
@@ -791,7 +857,7 @@ try {{
       Start-Sleep -Seconds 5
       foreach ($u in @($url, $url2)) {{
         if (Get-Printer -Name $name -EA SilentlyContinue) {{ break }}
-        Clear-IppOrphans; Start-Sleep -Seconds 3
+        Start-Sleep -Seconds 3
         try {{ Add-Printer -Name $name -IppURL $u; 'URL ' + $u }} catch {{ 'DIAG retry ' + $u + ': ' + $_.Exception.Message }}
       }}
       if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
@@ -810,21 +876,22 @@ try {{
         for l in out.lines().filter(|l| l.starts_with("DIAG ") || l.starts_with("CLEARED ") || l.starts_with("URL ")) {
             r.log_only(l);
         }
-        if out.lines().any(|l| l.starts_with("CLEARED ")) {
-            r.ok("removed leftovers of an earlier IPP printer");
-        }
         if let Some(l) = out.lines().find(|l| l.starts_with("RENAMED ")) {
             r.warn(format!("renamed '{}' to '{name}'", &l[8..]));
         }
-        if res.code == Some(0) {
+        let msg = if res.code == Some(0) {
             let drv = out.lines().find_map(|l| l.strip_prefix("DRIVER ")).unwrap_or("?");
             r.ok(format!("{name}  ({url}, driver: {drv})"));
+            return Ok(());
         } else if res.code.is_none() {
-            r.fail(format!("{name}: Windows did not finish adding it within 3 minutes"));
+            "Windows did not finish adding it within 3 minutes".to_string()
         } else {
-            let msg = out.lines().find_map(|l| l.strip_prefix("ERROR ")).unwrap_or(&out);
-            r.fail(format!("{name}: {msg}"));
+            out.lines().find_map(|l| l.strip_prefix("ERROR ")).unwrap_or(&out).to_string()
+        };
+        if first {
+            r.warn(format!("{name}: {msg}"));
         }
+        Err(msg)
     }
 }
 
@@ -931,6 +998,9 @@ pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: boo
     set_policy(cfg, r);
     remove_stale(cfg, r);
     restart_spooler(r, false);
+    if clean || spooler_has_ghosts() {
+        repair_spooler(r);
+    }
     let fallback = add_smb_printers(cfg, target, &skip, r);
     add_ipp_printers(cfg, target, &fallback, r);
     set_default(cfg, target, r);
