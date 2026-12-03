@@ -121,6 +121,7 @@ pub struct PrinterInfo {
     pub name: String,
     pub port: String,
     pub server: String,
+    pub driver: String,
 }
 
 /// Printers of this PC: local ones and this user's connections.
@@ -143,6 +144,7 @@ pub fn list_printers() -> Vec<PrinterInfo> {
                 name: from_w(p.pPrinterName),
                 port: from_w(p.pPortName),
                 server: from_w(p.pServerName),
+                driver: from_w(p.pDriverName),
             })
             .collect()
     }

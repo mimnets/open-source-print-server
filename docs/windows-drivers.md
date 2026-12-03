@@ -8,6 +8,18 @@ the server's `print$` share. So **once**, the admin must upload the drivers ther
 - The driver must produce what the printer understands, because Samba passes jobs unchanged:
   Ricoh = **DDST**, Toshiba = **PCL6** (or PCL5e), Epson = the Epson L805 driver.
 
+> **Easiest way:** `printsrv-setup.exe` (in the Windows setup ZIP, dashboard → PC setup) →
+> tab **Printer drivers (admin)**:
+> 1. Dashboard login.
+> 2. Choose the printer.
+> 3. Choose the driver: installed on this PC, or **Install from .inf …** with the vendor's
+>    driver folder.
+> 4. Print-admin login.
+> 5. **Upload and link.**
+>
+> It does steps 2–4 below by itself. The manual steps below are for reference and for fixing
+> problems.
+
 ## 1. Download the drivers (on the admin PC)
 
 | Printer | Driver to get | Where |

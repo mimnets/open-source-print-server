@@ -94,10 +94,26 @@ ping printsrv
 
 ### 2.2 Install the printers
 1. Open **https://printsrv:8631/pc-setup** (or https://SERVER-IP:8631/pc-setup).
-2. Download the **Windows ZIP**, right-click → **Extract All**.
-3. Right-click `setup-printers.bat` → **Run as administrator**.
-4. If the laptop signs in with a Microsoft account or PIN: run `save-login.bat` once (normal,
-   not admin) and enter the username/password you created on the dashboard.
+2. Download the **Windows setup (ZIP)**, right-click → **Extract All**.
+3. Double-click `printsrv-setup.exe` → **Yes** (administrator). The window checks the server, the
+   printer list and the drivers.
+4. If it shows login boxes, type the person's **printsrv user** from dashboard → Users. This is
+   NOT the dashboard `admin`.
+   - No account yet: tick **Create this printsrv user**, type the new username and password, and
+     the dashboard login (`admin` + its password).
+5. Click **Set up printers** and wait for **SUCCESS**. The window says what to do next.
+
+**A printer needs its vendor driver** (e.g. Toshiba)? Do this once, before step 5, on the IT
+person's PC: same program, tab **Printer drivers (admin)**:
+1. Dashboard login.
+2. Choose the printer.
+3. Choose the driver: installed on this PC, or **Install from .inf …** with the vendor's driver folder.
+4. Print-admin login (`sudo /opt/printsrv/server/add-user.sh --printadmin <name>`).
+5. Click **Upload and link**.
+
+Other PCs: the same ZIP (e.g. on a USB stick), steps 3–5. The installer gets the current printer
+list from the server.
+Without the .exe: right-click `setup-printers.bat` → **Run as administrator** (text window).
 
 ### 2.3 Check
 - Run `check-printers.bat` (no admin) → should say **ALL OK**.
@@ -113,8 +129,8 @@ After changes are pushed to GitHub, on the server:
 ```bash
 sudo /opt/printsrv/server/update.sh
 ```
-On the laptop (only if Windows files changed): download the ZIP again and re-run
-`setup-printers.bat` as administrator.
+On the PCs (only if the Windows files changed): download the ZIP again and run
+`printsrv-setup.exe` again. Running it again is safe.
 
 ## Useful commands when something fails
 ```bash

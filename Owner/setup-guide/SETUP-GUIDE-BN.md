@@ -94,10 +94,25 @@ ping printsrv
 
 ### ২.২ প্রিন্টার ইনস্টল
 1. খুলুন **https://printsrv:8631/pc-setup** (অথবা https://SERVER-IP:8631/pc-setup)।
-2. **Windows ZIP** ডাউনলোড করে right-click → **Extract All**।
-3. `setup-printers.bat`-এ right-click → **Run as administrator**।
-4. ল্যাপটপে Microsoft account বা PIN দিয়ে লগইন করলে: `save-login.bat` একবার চালান (সাধারণভাবে,
-   admin না) আর ড্যাশবোর্ডে বানানো username/password দিন।
+2. **Windows setup (ZIP)** ডাউনলোড করে right-click → **Extract All**।
+3. `printsrv-setup.exe`-এ ডাবল-ক্লিক → **Yes** (administrator)। উইন্ডোটা সার্ভার, প্রিন্টারের
+   তালিকা আর ড্রাইভার যাচাই করে।
+4. লগইন বক্স দেখালে ব্যক্তির **printsrv user** দিন (ড্যাশবোর্ড → Users)। এটা ড্যাশবোর্ডের
+   `admin` **না**।
+   - অ্যাকাউন্ট না থাকলে: **Create this printsrv user** টিক দিন, নতুন username আর password দিন,
+     সাথে ড্যাশবোর্ড লগইন (`admin` + পাসওয়ার্ড)।
+5. **Set up printers** ক্লিক করে **SUCCESS** আসা পর্যন্ত অপেক্ষা করুন। এরপর কী করতে হবে উইন্ডোই বলে দেবে।
+
+**কোনো প্রিন্টারের vendor driver লাগলে** (যেমন Toshiba)? ধাপ ৫-এর আগে, IT-র PC-তে একবার: একই
+প্রোগ্রামের **Printer drivers (admin)** ট্যাব:
+1. ড্যাশবোর্ড লগইন।
+2. প্রিন্টার বাছাই।
+3. ড্রাইভার: এই PC-তে ইনস্টল করা, অথবা vendor-এর ড্রাইভার ফোল্ডার থেকে **Install from .inf …**।
+4. Print-admin লগইন (`sudo /opt/printsrv/server/add-user.sh --printadmin <name>`)।
+5. **Upload and link** ক্লিক।
+
+অন্য PC-তে: একই ZIP (যেমন USB-তে), ধাপ ৩–৫। ইনস্টলার সার্ভার থেকে প্রিন্টারের বর্তমান তালিকা নেয়।
+.exe ছাড়া: `setup-printers.bat`-এ right-click → **Run as administrator** (টেক্সট উইন্ডো)।
 
 ### ২.৩ যাচাই
 - `check-printers.bat` চালান (admin লাগবে না) → **ALL OK** দেখাবে।
@@ -113,8 +128,8 @@ GitHub-এ পরিবর্তন push হওয়ার পর, সার্
 ```bash
 sudo /opt/printsrv/server/update.sh
 ```
-ল্যাপটপে (শুধু Windows ফাইল বদলালে): ZIP আবার ডাউনলোড করে `setup-printers.bat` আবার
-admin হিসেবে চালান।
+PC-গুলোতে (শুধু Windows ফাইল বদলালে): ZIP আবার ডাউনলোড করে `printsrv-setup.exe` আবার চালান।
+আবার চালানো সবসময় নিরাপদ।
 
 ## সমস্যা হলে কাজের কমান্ড
 ```bash

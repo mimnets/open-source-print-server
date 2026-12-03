@@ -54,4 +54,6 @@
       one folder per copier{% if conf.get('SCAN_SUBDIRS') %}: {% for d in conf.SCAN_SUBDIRS.split() %}<code>{{ d }}</code>{{ ', ' if not loop.last }}{% endfor %}{% endif %}.</p>
   </section>
 </div>
+<p class="muted">Guides (server install, PCs, printer drivers, troubleshooting):
+  <a href="https://github.com/mimnets/open-source-print-server#readme" target="_blank" rel="noopener">github.com/mimnets/open-source-print-server</a></p>
 {% endblock %}

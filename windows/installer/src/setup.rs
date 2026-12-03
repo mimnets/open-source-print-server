@@ -42,6 +42,8 @@ pub enum Msg {
     AdminReady(Vec<(String, String)>, Vec<String>),
     /// Admin tab: a job ended (true = success).
     AdminDone(bool),
+    /// Scan tab: check finished; the copier folders found (empty = share not reachable).
+    ScanDone(Vec<String>),
 }
 
 #[derive(Clone, Default)]
@@ -51,6 +53,8 @@ pub struct Checks {
     pub login_ok: bool,    // this Windows user (or a saved login) works on the server
     pub unfinished: bool,  // last setup on this PC did not finish
     pub summary: String,   // "Server ... · Printers ..."
+    /// Old printers on this PC that print straight to a printsrv printer: (local name, printsrv name)
+    pub direct: Vec<(String, String)>,
 }
 
 pub struct Reporter {
@@ -116,6 +120,8 @@ pub struct Printer {
     pub mode: String,   // smb = vendor driver from the server, ipp = Windows' own IPP driver
     pub default: bool,
     pub driver: String, // Windows driver on the server (smb), may be empty
+    pub device_host: String, // the printer's own address (from the server), may be empty
+    pub model: String,       // make and model (from the server), may be empty
 }
 
 #[derive(Clone)]
@@ -126,6 +132,9 @@ pub struct Config {
     pub cert: String,   // SHA-256 of the dashboard certificate (site.ini)
     pub printers: Vec<Printer>,
     pub scan_drive: String,
+    pub scan_folders: Vec<String>, // one folder per copier inside the "scan" share (from the server)
+    pub scan_account: String,      // the copiers' login for scan to folder
+    pub smb1: bool,                // server accepts SMB1 (old copiers)
 }
 
 impl Config {
@@ -161,6 +170,9 @@ pub fn load_config() -> Result<Config, String> {
         cert: String::new(),
         printers: vec![],
         scan_drive: "S".into(),
+        scan_folders: vec![],
+        scan_account: "scanner".into(),
+        smb1: false,
     };
     if let Ok(ini) = fs::read_to_string(dir.join("site.ini")) {
         for line in ini.lines() {
@@ -198,16 +210,26 @@ pub fn load_config() -> Result<Config, String> {
             mode,
             default: get(c_def) == "1",
             driver: get(c_drv).to_string(),
+            device_host: String::new(),
+            model: String::new(),
         });
     }
     Ok(cfg)
 }
 
 /// Current printer list from the dashboard (public, like the setup ZIP). None = not reachable.
-pub fn fetch_printers(cfg: &Config, host: &str) -> Result<Vec<Printer>, String> {
+/// Also takes the scan folder settings into `cfg`.
+pub fn fetch_printers(cfg: &mut Config, host: &str) -> Result<Vec<Printer>, String> {
     let mut api = crate::http::Api::new(host, cfg.port, &cfg.cert)?;
     let reply = api.get("/api/pc-setup")?;
     let j = reply.json();
+    if let Some(f) = j["scan_folders"].as_array() {
+        cfg.scan_folders = f.iter().filter_map(|x| x.as_str()).filter(|x| valid_name(x)).map(String::from).collect();
+    }
+    if let Some(a) = j["scan_account"].as_str() {
+        cfg.scan_account = a.to_string();
+    }
+    cfg.smb1 = j["smb1"].as_bool().unwrap_or(false);
     let list = j["printers"].as_array().ok_or(format!("unexpected answer (HTTP {})", reply.status))?;
     Ok(list
         .iter()
@@ -219,6 +241,8 @@ pub fn fetch_printers(cfg: &Config, host: &str) -> Result<Vec<Printer>, String> 
                 mode,
                 default: p["default"].as_bool().unwrap_or(false),
                 driver: p["windows_driver"].as_str().unwrap_or("").to_string(),
+                device_host: p["device_host"].as_str().unwrap_or("").to_string(),
+                model: p["model"].as_str().unwrap_or("").to_string(),
             })
         })
         .collect())
@@ -344,6 +368,7 @@ fn checks_inner(cfg: &mut Config, c: &mut Checks, r: &mut Reporter) -> Checks {
         r.info("What to do: check that this PC is on the office network (cable or");
         r.info("office Wi-Fi), that the server is on, and that the dashboard opens");
         r.info("in the browser. Then click Retry.");
+        r.info("No print server yet? 'Setup guides (web)' shows how to install one.");
         return c.clone();
     }
 
@@ -365,6 +390,17 @@ fn checks_inner(cfg: &mut Config, c: &mut Checks, r: &mut Reporter) -> Checks {
     }
     let names: Vec<_> = cfg.printers.iter().map(|p| p.name.clone()).collect();
     r.ok(format!("{} printer(s): {}", names.len(), names.join(", ")));
+
+    // Old printers that print straight to the same devices (past the server)
+    c.direct = crate::direct::find(cfg);
+    if !c.direct.is_empty() {
+        r.step("Old printers on this PC that print past the server");
+        for (local, srv) in &c.direct {
+            r.warn(format!("\"{local}\"  (same device as {srv})"));
+        }
+        r.info("Their pages are not counted. They are removed after setup, once the same");
+        r.info("printer works through printsrv (box below - untick it to keep them).");
+    }
     if cfg.ipp().next().is_some() {
         if port_open(&c.target, 631) {
             r.ok("printing port 631 answers (needed for the IPP printers)");
@@ -438,6 +474,8 @@ fn check_drivers(cfg: &Config, target: &str, r: &mut Reporter, after_login: bool
 pub struct Login {
     pub user: String,
     pub pass: String,
+    /// Dashboard login (user, password): create this printsrv user first (or reset its password).
+    pub create: Option<(String, String)>,
 }
 
 /// Saves and tests a typed login. Err = refused (message for the window).
@@ -464,7 +502,11 @@ fn save_typed_login(cfg: &Config, target: &str, l: &Login, r: &mut Reporter) -> 
             win::delete_login(h);
         }
         // 1326 = wrong user name or password
-        let why = if code == 1326 || code == 86 { "wrong username or password".to_string() } else { win::err_text(code) };
+        let why = if code == 1326 || code == 86 {
+            "Wrong printsrv username or password (this is the person's account from dashboard > Users, not the dashboard 'admin')".to_string()
+        } else {
+            win::err_text(code)
+        };
         r.warn(format!("login refused: {why}"));
         Err(why)
     }
@@ -545,6 +587,32 @@ fn set_policy(cfg: &Config, r: &mut Reporter) {
         for e in errors {
             r.fail(format!("policy {e}"));
         }
+    }
+}
+
+/// Removes old direct printers - each only if the same printer now works through printsrv.
+fn remove_direct_printers(cfg: &Config, target: &str, direct: &[(String, String)], r: &mut Reporter) {
+    if direct.is_empty() {
+        return;
+    }
+    r.step("Removing old printers that print past the server");
+    let have: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
+    for (local, srv) in direct {
+        let Some(p) = cfg.printers.iter().find(|p| &p.name == srv) else { continue };
+        let via = if p.mode == "smb" { format!(r"\\{target}\{}", p.name) } else { format!("{} (printsrv)", p.name) };
+        if !have.contains(&via.to_lowercase()) {
+            r.warn(format!("kept \"{local}\": {srv} is not set up through printsrv yet"));
+            continue;
+        }
+        match win::remove_printer(local) {
+            Ok(()) => r.ok(format!("removed \"{local}\" - use \"{via}\" instead")),
+            Err(e) => r.warn(format!("could not remove \"{local}\": {}", win::err_text(e))),
+        }
+    }
+    // the default printer may have been one of them
+    if let Some(p) = cfg.printers.iter().find(|p| p.default) {
+        let name = if p.mode == "smb" { format!(r"\\{target}\{}", p.name) } else { format!("{} (printsrv)", p.name) };
+        let _ = win::set_default_printer(&name);
     }
 }
 
@@ -712,8 +780,13 @@ fn set_scan_drive(cfg: &Config, target: &str, r: &mut Reporter) {
         "cmd /c reg query {nk} >nul 2>&1 || (reg add {nk} /v RemotePath /d \"{unc}\" /f & reg add {nk} /v UserName /d \"\" /f & reg add {nk} /v ProviderName /d \"Microsoft Windows Network\" /f & reg add {nk} /v ProviderType /t REG_DWORD /d 0x20000 /f & reg add {nk} /v ConnectionType /t REG_DWORD /d 1 /f & reg add {nk} /v DeferFlags /t REG_DWORD /d 4 /f)"
     );
     match active_setup("VCL-ScanDrive", "VCL scan drive", &stub) {
-        Ok(()) => r.ok(format!("every user gets {d}: after signing out and in again")),
+        Ok(()) => r.ok(format!("other users of this PC get {d}: when they sign in")),
         Err(e) => r.fail(format!("scan drive: {e}")),
+    }
+    // This user: connect it now, no signing out needed
+    match crate::scan::map_drive(d, &unc) {
+        Ok(()) => r.ok(format!("{d}: is connected now for {} (open File Explorer)", std::env::var("USERNAME").unwrap_or_default())),
+        Err(e) => r.warn(format!("{d}: not connected now ({e}) - it comes after signing out and in again")),
     }
 }
 
@@ -729,13 +802,20 @@ fn active_setup(id: &str, title: &str, stub: &str) -> std::io::Result<()> {
 }
 
 /// The whole setup. `login` = typed in the window (None: this Windows user's login works).
-pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: bool, r: &mut Reporter) {
+pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: bool, remove_direct: bool, r: &mut Reporter) {
     let target = checks.target.as_str();
     let flag = Path::new(LOG_DIR).join("setup-unfinished.flag");
     let _ = fs::create_dir_all(LOG_DIR);
     let _ = fs::write(&flag, "running");
 
     if let Some(l) = &login {
+        if let Some((du, dp)) = &l.create {
+            if let Err(why) = crate::admin::create_print_user(cfg, target, du, dp, &l.user, &l.pass, r) {
+                let _ = fs::remove_file(&flag);
+                r.send(Msg::LoginRefused(why));
+                return;
+            }
+        }
         if let Err(why) = save_typed_login(cfg, target, l, r) {
             let _ = fs::remove_file(&flag);
             r.send(Msg::LoginRefused(why));
@@ -769,6 +849,9 @@ pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: boo
     add_ipp_printers(cfg, target, r);
     set_default(cfg, target, r);
     set_scan_drive(cfg, target, r);
+    if remove_direct {
+        remove_direct_printers(cfg, target, &checks.direct, r);
+    }
 
     let _ = fs::remove_file(&flag);
     let failures = r.failures;

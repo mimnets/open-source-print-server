@@ -773,13 +773,22 @@ def tls_fingerprint():
 
 
 def windows_printer_list():
+    # Device address and model let printsrv-setup.exe find old printers on a PC that print
+    # straight to the same device (past the server) and remove them.
+    try:
+        cups_info = conn().getPrinters()
+    except Exception:  # noqa: BLE001 - CUPS down: the list still works without models
+        cups_info = {}
     rows = []
     for p in all_printers():
         mode = str(p.get("windows_mode") or "smb")
-        rows.append({"name": str(p["name"]), "windows_mode": mode,
+        name = str(p["name"])
+        rows.append({"name": name, "windows_mode": mode,
                      "windows_driver": str(p.get("windows_driver") or "") if mode == "smb" else "",
                      "default": bool(p.get("default")),
-                     "description": str(p.get("description") or p["name"])})
+                     "description": str(p.get("description") or name),
+                     "device_host": urlsplit(real_uri(str(p.get("uri") or ""))).hostname or "",
+                     "model": str(cups_info.get(name, {}).get("printer-make-and-model", ""))})
     return rows
 
 
@@ -789,7 +798,11 @@ def api_pc_setup():
     api_client_only()
     conf = server_conf()
     return {"ok": True, "server": conf.get("SERVER_NAME", "printsrv"), "ip": conf.get("SERVER_IP", ""),
-            "printers": [p for p in windows_printer_list() if p["windows_mode"] != "none"]}
+            "printers": [p for p in windows_printer_list() if p["windows_mode"] != "none"],
+            # scan to folder: share "scan", one folder per copier, the copiers' login name
+            "scan_folders": conf.get("SCAN_SUBDIRS", "").split(),
+            "scan_account": conf.get("SCAN_ACCOUNT", "scanner"),
+            "smb1": conf.get("ENABLE_SMB1", "no").lower() in ("yes", "1", "true")}
 
 
 @app.route("/api/login", methods=["POST"])
@@ -826,6 +839,21 @@ def api_printer_windows(name):
     data = request.get_json(silent=True) or {}
     return useradm("printer_windows", timeout=150, name=name, windows_mode=str(data.get("windows_mode", "")),
                    windows_driver=str(data.get("windows_driver", "")))
+
+
+@app.route("/api/users", methods=["POST"])
+@api_login_required
+def api_user_add():
+    """Create a print user (or give an existing print user this new password)."""
+    data = request.get_json(silent=True) or {}
+    user = str(data.get("username", "")).strip().lower()
+    password = str(data.get("password", ""))
+    res = useradm("add", username=user, full_name=str(data.get("full_name", "")), password=password)
+    if not res.get("ok") and "already exists" in str(res.get("error", "")):
+        res = useradm("passwd", username=user, password=password)
+        if res.get("ok"):
+            res["message"] = f"User {user} already existed - it now has the new password."
+    return res
 
 
 @app.route("/download/driver-upload.zip")
@@ -883,6 +911,9 @@ def download_windows():
             "4. People who sign in with a Microsoft/Entra account or a PIN: they double-click\r\n"
             "   save-login.bat themselves (NOT as administrator) and type their print login.\r\n"
             "5. Sign out and in again: drive S: shows the scan folder.\r\n"
+            "\r\n"
+            "Guides (server install, PCs, drivers, troubleshooting):\r\n"
+            "https://github.com/mimnets/open-source-print-server#readme\r\n"
             "\r\n"
             "Check a PC any time: double-click check-printers.bat (no administrator needed).\r\n"
             "It shows ALL OK or what is missing, and can run the setup for you.\r\n"

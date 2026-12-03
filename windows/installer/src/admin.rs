@@ -258,3 +258,37 @@ pub fn refresh(shared: &SharedApi, r: &mut Reporter) {
         }
     }
 }
+
+/// Creates a printsrv (printing) user on the server, or gives an existing one this new password.
+/// Uses the dashboard login once; the password goes only to the real server (certificate check).
+pub fn create_print_user(
+    cfg: &Config,
+    host: &str,
+    dash_user: &str,
+    dash_pass: &str,
+    user: &str,
+    pass: &str,
+    r: &mut Reporter,
+) -> Result<(), String> {
+    r.step(format!("Creating the printsrv user {user} (dashboard login {dash_user})"));
+    let valid = user.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && user.len() <= 32
+        && user.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.-".contains(c));
+    if !valid {
+        return Err("Username: lowercase letters, digits, . _ - and starting with a letter (e.g. rahim)".into());
+    }
+    let mut api = Api::new(host, cfg.port, &cfg.cert)?;
+    api.get("/api/pc-setup").map_err(|e| format!("dashboard: {e}"))?; // proves the server first
+    match api.post("/api/login", &json!({"username": dash_user, "password": dash_pass})) {
+        Ok(rep) if rep.json()["ok"].as_bool() == Some(true) => r.ok("dashboard login ok"),
+        Ok(rep) if rep.status == 400 => {
+            return Err("The server is too old for this: run  sudo /opt/printsrv/server/update.sh".into())
+        }
+        Ok(_) => return Err("Wrong dashboard login (the one for the dashboard website, e.g. admin)".into()),
+        Err(e) => return Err(format!("dashboard: {e}")),
+    }
+    let full = std::env::var("USERNAME").unwrap_or_default();
+    let msg = api_ok(api.post("/api/users", &json!({"username": user, "password": pass, "full_name": full})))?;
+    r.ok(msg);
+    Ok(())
+}

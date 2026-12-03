@@ -169,6 +169,7 @@ dependencies = [
  "native-windows-derive",
  "native-windows-gui",
  "serde_json",
+ "winapi",
  "windows-sys 0.59.0",
  "winreg",
 ]

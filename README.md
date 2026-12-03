@@ -109,17 +109,25 @@ From now on almost everything is done on the dashboard.
    (*Driverless* for modern printers; search by model; generic PCL/PostScript always offered).
 3. Windows driver:
    - **Windows built-in (IPP Class Driver)** — nothing to upload. Easiest.
-   - **Vendor driver** (all features, needed for printers without a Linux driver): install the
-     driver on any Windows PC (a **Type 3 / "PCL" or "PS"** driver, not "V4"), run the **driver
-     upload tool** linked on the page, then click **Register uploaded drivers**.
+   - **Vendor driver** (all features, needed for printers without a Linux driver): easiest with
+     `printsrv-setup.exe` → tab **Printer drivers (admin)** (see section 9). It installs the
+     driver from the vendor's `.inf` folder if needed, uploads it, registers it and links it to the
+     printer. It must be a **Type 3 / "PCL" or "PS"** driver, not "V4". (The older way, the
+     **driver upload tool** on the Add printer page and then **Register uploaded drivers**, still works.)
 4. **Count pages** uses the printer's SNMP counter. Some printers have a "printer only" counter
    that excludes copies — put its OID in *Counter OID* if you know it.
 
 ## 7. Users (dashboard → Users)
 
-One account per person. Use the person's **Windows username and password** — then Windows prints
-without asking. People who sign in with a Microsoft/Entra account or a PIN: give them any
-password; they run `save-login.bat` once (it is in the Windows setup ZIP).
+One **printing account** per person. This is a different account from the dashboard `admin`
+login, which is only for the dashboard website.
+- If you use the person's **Windows username and password**, Windows prints without asking.
+- Otherwise the Windows installer asks for this login once and saves it.
+- You can also create the account **from the installer**: tick *Create this printsrv user* and
+  type the dashboard login.
+
+**Print admin** (`sudo /opt/printsrv/server/add-user.sh --printadmin <name>`, badge *print admin*):
+an extra account that may upload printer drivers.
 
 ## 8. Copiers: scan to folder
 
@@ -140,15 +148,53 @@ The dashboard **Setup** page shows the last scan received per folder.
 
 ## 9. PCs and Macs
 
-On each PC open **https://printsrv:8631/pc-setup** (no login needed):
-- **Windows:** download the ZIP, extract it, right-click `setup-printers.bat` → **Run as
-  administrator**. It adds all printers, sets the default printer and maps `S:` to the scan
-  folder. Check any PC later with `check-printers.bat` (no admin) — it shows ALL OK or what is
-  missing and can fix it. Running setup again never adds a printer twice.
-- **Mac:** download the Mac script, then in Terminal: `sudo bash ~/Downloads/setup-mac.sh`.
+On each PC open **https://printsrv:8631/pc-setup** (no login needed).
 
-New printer added later? PCs pick it up the next time they run `check-printers.bat` or the setup
-(from a freshly downloaded ZIP).
+### Windows: `printsrv-setup.exe`
+
+Download the **Windows setup (ZIP)**, choose **Extract All**, double-click `printsrv-setup.exe`
+and click **Yes** (administrator).
+
+**Tab "Set up this PC"** (every PC):
+1. The window checks the server, the current printer list and the printer drivers on the server.
+2. If it shows login boxes, type the person's printsrv user (section 7). It is **not** the
+   dashboard `admin`. No account yet? Tick **Create this printsrv user** and type the dashboard
+   login.
+3. Click **Set up printers** and wait for **SUCCESS**. It adds all printers for every user of the
+   PC, sets the default printer and connects `S:` to the scan folder straight away (no signing out). The window then says what to do
+   next (test page; sign out and in again for `S:`).
+
+**Tab "Scan folders"** (any PC):
+- **Check scan folders** shows whether `S:` is connected, and for each copier folder the number of
+  files and when the last scan arrived. It also shows what to type into the copier (host, share
+  `scan`, folder, user).
+- **Connect drive S: now** connects `S:` (setup does this too).
+- **Open S:** and **Open this folder** open the folders in File Explorer.
+
+**Tab "Printer drivers (admin)"** (the IT person, once per printer that needs its vendor driver):
+1. Dashboard login.
+2. Choose the printer.
+3. Choose the driver: one installed on this PC, or **Install from .inf …**.
+4. Print-admin login.
+5. **Upload and link.** After that, every PC gets that driver.
+
+Good to know:
+- **Old printers that print straight to a copier** (past the server, pages not counted) are listed
+  and removed after setup, once the same printer works through printsrv. Untick the box to keep them.
+- **Running the installer again is always safe.** It never adds a printer twice. If the last run
+  did not finish, it cleans up first (box *Remove the old printsrv setup first*).
+- **One downloaded ZIP works for all PCs** (e.g. on a USB stick). The installer always gets the
+  current printer list from the server. Download a fresh ZIP only after the server's name or IP
+  changed (new certificate).
+- **Without the .exe:** right-click `setup-printers.bat` → **Run as administrator**: the same
+  steps in a text window. `reset-printers.bat` cleans up and sets up fresh. `check-printers.bat`
+  (no admin) shows ALL OK or what is missing.
+
+### Mac
+
+Download the Mac script, then in Terminal: `sudo bash ~/Downloads/setup-mac.sh`. No printsrv
+login is needed. Printers that only have a Windows driver on the server need the vendor's Mac
+driver installed first; the script says so.
 
 ## 10. Rollout checklist
 
@@ -180,8 +226,11 @@ drivers, dashboard config, usage logs). Copy it off the server regularly. Restor
 
 | Problem | Fix |
 |---|---|
-| Windows asks for a password | Set the user's password on the dashboard (Users) to their Windows password, or run `save-login.bat` as that user |
-| `0x0000011b` / "cannot connect to the printer" | run `setup-printers.bat` again (it sets the needed Windows policy keys) |
+| Installer: "wrong username or password" | It needs the person's **printsrv user** (dashboard → Users), not the dashboard `admin`. No account yet: tick *Create this printsrv user*. |
+| Installer: "certificate does not match" | The server got a new name/IP (new certificate): download a fresh ZIP from the PC setup page |
+| Installer or setup looks stuck | Close it and start it again: it cleans up the unfinished run first |
+| Windows asks for a password | Run `printsrv-setup.exe` again as that person (it saves the login), or set the user's password on the dashboard (Users) to their Windows password |
+| `0x0000011b` / "cannot connect to the printer" | run `printsrv-setup.exe` (or `setup-printers.bat`) again: it sets the needed Windows policy keys |
 | `0x000006d1` when adding a printer | setup sets `ForceCSREMFDespooling=0`; restart the PC's print spooler |
 | `0x00000bcb` / Windows asks for a driver | the vendor driver is not attached: add the printer again with a registered driver, or use the built-in (IPP) driver |
 | Printer refuses the vendor driver (`0x4EC`) | use "Windows built-in driver (IPP Class Driver)" for that printer |
@@ -203,8 +252,12 @@ Samba `/var/log/samba/`, user/printer changes `journalctl -o cat | grep useradm:
 বানায়; `config/server.conf`-এ সার্ভারের নাম, IP, অফিসের নেটওয়ার্ক লিখে আবার চালান। এরপর
 ড্যাশবোর্ড `https://printsrv:8631` থেকে প্রিন্টার যোগ করুন (Printers → + Add printer), কর্মীদের
 অ্যাকাউন্ট বানান (Users), আর প্রতিটা PC-তে `https://printsrv:8631/pc-setup` থেকে ZIP ডাউনলোড করে
-`setup-printers.bat` "Run as administrator" দিয়ে চালান। পরে আপডেট করতে:
-`sudo /opt/printsrv/server/update.sh` (একটাই কমান্ড)।
+Extract All করুন, তারপর `printsrv-setup.exe`-এ ডাবল-ক্লিক → **Yes** → **Set up printers**।
+লগইন চাইলে ব্যক্তির printsrv user দিন (ড্যাশবোর্ডের `admin` না); অ্যাকাউন্ট না থাকলে
+*Create this printsrv user* টিক দিয়ে ড্যাশবোর্ড লগইন দিন — ইনস্টলার নিজেই বানিয়ে নেবে।
+কোনো প্রিন্টারের vendor driver লাগলে: একই প্রোগ্রামের **Printer drivers (admin)** ট্যাব।
+একটা ZIP দিয়েই সব PC সেটআপ করা যায়। Mac-এ: `sudo bash ~/Downloads/setup-mac.sh`।
+পরে সার্ভার আপডেট করতে: `sudo /opt/printsrv/server/update.sh` (একটাই কমান্ড)।
 
 ---
 

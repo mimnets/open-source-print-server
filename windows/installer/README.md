@@ -28,7 +28,22 @@ name and IP and the fingerprint of the dashboard's HTTPS certificate.
    - removes printers that changed on the server
    - adds the printers for all users, and the IPP printers with Windows' own driver
    - sets the default printer and the scan drive
+   - removes old printers that print straight to the same copier, past the server. They are
+     found by IP address, driver or model number, and each one is removed only after its printsrv
+     printer works. A box in the window lets you keep them.
 4. **What to do now.** It lists the next steps, or for each problem what to do about it.
+
+## Tab "Scan folders"
+
+- **Check scan folders:** drive `S:`, the scan share (can this user open, save and delete files),
+  and each copier folder with its number of files and when the last scan arrived. It also shows
+  the settings to type into the copier.
+- **Connect drive S: now.** Setup does this too. It runs through a short scheduled task as the
+  signed-in user, because a drive connected by an administrator program would not show in
+  Explorer. An `S:` that is already used for something else is left alone.
+- **Open S:** and **Open this folder** open the folders in File Explorer.
+
+`printsrv-setup.exe --scan` opens this tab directly.
 
 ## Tab "Printer drivers (admin)" (once per printer)
 

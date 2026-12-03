@@ -14,9 +14,12 @@
 #![windows_subsystem = "windows"]
 
 mod admin;
+mod direct;
 mod drivers;
 mod http;
+mod scan;
 mod setup;
+mod theme;
 mod win;
 
 use std::cell::RefCell;
@@ -31,6 +34,9 @@ use nwg::NativeUi;
 use admin::{DriverChoice, SharedApi};
 use setup::{Checks, Config, Kind, Login, Msg, Reporter};
 
+/// Install guide (server + PCs + drivers + troubleshooting) and the step-by-step setup guides.
+const GUIDES_URL: &str = "https://github.com/mimnets/open-source-print-server#readme";
+
 #[derive(Clone)]
 enum DriverEntry {
     Local(String),
@@ -42,7 +48,7 @@ struct State {
     cfg: Option<Result<Config, String>>,
     checks: Checks,
     rx: Option<Receiver<Msg>>,
-    log_text: [String; 2],
+    log_text: [String; 3], // 0 = Set up this PC, 1 = Printer drivers, 2 = Scan folders
     busy: bool,
     done: bool,
     // admin tab
@@ -55,84 +61,142 @@ struct State {
 
 #[derive(Default, NwgUi)]
 pub struct App {
-    #[nwg_resource(family: "Segoe UI", size: 26, weight: 700)]
+    #[nwg_resource(family: "Segoe UI Semibold", size: 30, weight: 600)]
     font_title: nwg::Font,
 
-    #[nwg_resource(family: "Segoe UI", size: 17)]
+    #[nwg_resource(family: "Segoe UI", size: 18)]
     font: nwg::Font,
 
-    #[nwg_resource(family: "Segoe UI", size: 18, weight: 700)]
+    #[nwg_resource(family: "Segoe UI Semibold", size: 18, weight: 600)]
     font_bold: nwg::Font,
 
-    #[nwg_resource(family: "Consolas", size: 15)]
+    #[nwg_resource(family: "Consolas", size: 16)]
     font_log: nwg::Font,
 
     #[nwg_resource(title: "Choose the printer driver's .inf file (from the vendor's driver folder)",
         action: nwg::FileDialogAction::Open, filters: "Driver (*.inf)|All files (*.*)")]
     inf_dialog: nwg::FileDialog,
 
-    #[nwg_control(size: (780, 720), center: true, title: "printsrv printer setup", flags: "WINDOW|VISIBLE")]
+    #[nwg_control(size: (860, 780), center: true, title: "printsrv printer setup", flags: "WINDOW|VISIBLE")]
     #[nwg_events(OnWindowClose: [App::exit], OnInit: [App::start])]
     window: nwg::Window,
 
-    #[nwg_control(position: (6, 6), size: (768, 708), font: Some(&data.font))]
+    #[nwg_control(position: (6, 6), size: (848, 768), font: Some(&data.font_bold))]
     tabs: nwg::TabsContainer,
 
     // ------------------------------------------------------------ tab 1: Set up this PC
     #[nwg_control(parent: tabs, text: "Set up this PC")]
     tab_setup: nwg::Tab,
 
-    #[nwg_control(parent: tab_setup, text: "Set up the office printers on this PC", size: (730, 34), position: (12, 8), font: Some(&data.font_title), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_setup, text: "Set up the office printers on this PC", size: (810, 34), position: (12, 8), font: Some(&data.font_title), background_color: Some([255, 255, 255]))]
     title: nwg::Label,
 
-    #[nwg_control(parent: tab_setup, text: "Checking ...", size: (730, 22), position: (12, 44), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_setup, text: "Checking ...", size: (810, 22), position: (12, 44), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     info: nwg::Label,
 
-    #[nwg_control(parent: tab_setup, text: "", size: (730, 330), position: (12, 70), readonly: true, font: Some(&data.font_log),
+    #[nwg_control(parent: tab_setup, text: "", size: (810, 302), position: (12, 70), readonly: true, font: Some(&data.font_log),
         flags: "VISIBLE|VSCROLL|AUTOVSCROLL")]
     log: nwg::TextBox,
 
-    #[nwg_control(parent: tab_setup, text: "", size: (730, 44), position: (12, 408), font: Some(&data.font_bold), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_setup, text: "", size: (810, 44), position: (12, 378), font: Some(&data.font_bold), background_color: Some([255, 255, 255]))]
     hint: nwg::Label,
 
-    #[nwg_control(parent: tab_setup, text: "printsrv username:", size: (150, 24), position: (12, 460), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_setup, text: "printsrv username:", size: (150, 24), position: (12, 428), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     l_user: nwg::Label,
 
-    #[nwg_control(parent: tab_setup, text: "", size: (230, 26), position: (162, 457), font: Some(&data.font))]
+    #[nwg_control(parent: tab_setup, text: "", size: (230, 26), position: (162, 425), font: Some(&data.font))]
     user: nwg::TextInput,
 
-    #[nwg_control(parent: tab_setup, text: "Password:", size: (150, 24), position: (12, 494), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_setup, text: "Password:", size: (150, 24), position: (12, 462), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     l_pass: nwg::Label,
 
-    #[nwg_control(parent: tab_setup, text: "", size: (230, 26), position: (162, 491), font: Some(&data.font), password: Some('●'))]
+    #[nwg_control(parent: tab_setup, text: "", size: (230, 26), position: (162, 459), font: Some(&data.font), password: Some('●'))]
     #[nwg_events(OnKeyEnter: [App::go])]
     pass: nwg::TextInput,
 
-    #[nwg_control(parent: tab_setup, text: "The person's own printsrv login (dashboard, Users page). Asked once - Windows saves it.",
-        size: (330, 60), position: (410, 460), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_setup, text: "The person's own PRINTING account (dashboard > Users) - not the dashboard 'admin'. Asked once - Windows saves it.",
+        size: (410, 60), position: (410, 425), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     l_help: nwg::Label,
 
-    #[nwg_control(parent: tab_setup, text: "Remove the old printsrv setup on this PC first (clean install)", size: (730, 26), position: (12, 532), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_setup, text: "No account yet? Create this printsrv user now (or give it this new password) - needs the dashboard login:",
+        size: (810, 26), position: (12, 494), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    #[nwg_events(OnButtonClick: [App::create_toggled])]
+    create_chk: nwg::CheckBox,
+
+    #[nwg_control(parent: tab_setup, text: "Dashboard login:", size: (150, 24), position: (32, 526), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    l_dash: nwg::Label,
+
+    #[nwg_control(parent: tab_setup, text: "admin", size: (150, 26), position: (182, 523), font: Some(&data.font))]
+    d_user: nwg::TextInput,
+
+    #[nwg_control(parent: tab_setup, text: "", size: (180, 26), position: (342, 523), font: Some(&data.font), password: Some('●'))]
+    #[nwg_events(OnKeyEnter: [App::go])]
+    d_pass: nwg::TextInput,
+
+    #[nwg_control(parent: tab_setup, text: "Remove the old printers listed above that print past the server (after setup works)",
+        size: (810, 26), position: (12, 562), font: Some(&data.font), background_color: Some([255, 255, 255]), check_state: nwg::CheckBoxState::Checked)]
+    direct_chk: nwg::CheckBox,
+
+    #[nwg_control(parent: tab_setup, text: "Remove the old printsrv setup on this PC first (clean install)", size: (810, 26), position: (12, 592), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     clean: nwg::CheckBox,
 
-    #[nwg_control(parent: tab_setup, text: "Set up printers", size: (200, 40), position: (12, 572), font: Some(&data.font_bold))]
+    #[nwg_control(parent: tab_setup, text: "Set up printers", size: (200, 40), position: (12, 630), font: Some(&data.font_bold))]
     #[nwg_events(OnButtonClick: [App::go])]
     go_btn: nwg::Button,
 
-    #[nwg_control(parent: tab_setup, text: "Close", size: (120, 40), position: (622, 572), font: Some(&data.font))]
+    #[nwg_control(parent: tab_setup, text: "Setup guides (web)", size: (190, 40), position: (500, 630), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::open_guides])]
+    guides_btn: nwg::Button,
+
+    #[nwg_control(parent: tab_setup, text: "Close", size: (120, 40), position: (702, 630), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::exit])]
     close_btn: nwg::Button,
 
-    // ------------------------------------------------------------ tab 2: Printer drivers (admin)
+    // ------------------------------------------------------------ tab 2: Scan folders
+    #[nwg_control(parent: tabs, text: "Scan folders")]
+    tab_scan: nwg::Tab,
+
+    #[nwg_control(parent: tab_scan, text: "Scan folders - where the copiers' scans arrive", size: (810, 34), position: (12, 8),
+        font: Some(&data.font_title), background_color: Some([255, 255, 255]))]
+    s_title: nwg::Label,
+
+    #[nwg_control(parent: tab_scan, text: "Copiers scan into the server's 'scan' folder, one folder per copier. On this PC that is drive S:. Check the folders, connect S: and see what to type into the copier.",
+        size: (810, 44), position: (12, 44), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    s_note: nwg::Label,
+
+    #[nwg_control(parent: tab_scan, text: "Check scan folders", size: (200, 36), position: (12, 96), font: Some(&data.font_bold))]
+    #[nwg_events(OnButtonClick: [App::scan_check])]
+    s_check_btn: nwg::Button,
+
+    #[nwg_control(parent: tab_scan, text: "Connect drive S: now", size: (200, 36), position: (222, 96), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::scan_map])]
+    s_map_btn: nwg::Button,
+
+    #[nwg_control(parent: tab_scan, text: "Open S:", size: (140, 36), position: (432, 96), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::scan_open])]
+    s_open_btn: nwg::Button,
+
+    #[nwg_control(parent: tab_scan, size: (300, 30), position: (12, 144), font: Some(&data.font))]
+    s_folder: nwg::ComboBox<String>,
+
+    #[nwg_control(parent: tab_scan, text: "Open this folder", size: (180, 32), position: (322, 143), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::scan_open_folder])]
+    s_open_folder_btn: nwg::Button,
+
+    #[nwg_control(parent: tab_scan, text: "", size: (810, 526), position: (12, 188), readonly: true, font: Some(&data.font_log),
+        flags: "VISIBLE|VSCROLL|AUTOVSCROLL")]
+    s_log: nwg::TextBox,
+
+    // ------------------------------------------------------------ tab 3: Printer drivers (admin)
     #[nwg_control(parent: tabs, text: "Printer drivers (admin)")]
     tab_admin: nwg::Tab,
 
-    #[nwg_control(parent: tab_admin, text: "Put a printer's Windows driver on the server", size: (730, 34), position: (12, 8), font: Some(&data.font_title), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_admin, text: "Put a printer's Windows driver on the server", size: (810, 34), position: (12, 8), font: Some(&data.font_title), background_color: Some([255, 255, 255]))]
     a_title: nwg::Label,
 
     #[nwg_control(parent: tab_admin, text: "For the IT person, once per printer. Logins: the dashboard login (e.g. admin) and a \
         print-admin account (dashboard > Users, badge 'print admin'). Then every PC gets the driver with 'Set up this PC'.",
-        size: (730, 44), position: (12, 44), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+        size: (810, 44), position: (12, 44), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     a_note: nwg::Label,
 
     #[nwg_control(parent: tab_admin, text: "1. Dashboard login:", size: (170, 24), position: (12, 98), font: Some(&data.font), background_color: Some([255, 255, 255]))]
@@ -148,15 +212,15 @@ pub struct App {
 
     #[nwg_control(parent: tab_admin, text: "2. Printer:", size: (170, 24), position: (12, 140), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     a_l2: nwg::Label,
-    #[nwg_control(parent: tab_admin, size: (555, 30), position: (185, 136), font: Some(&data.font))]
+    #[nwg_control(parent: tab_admin, size: (635, 30), position: (185, 136), font: Some(&data.font))]
     #[nwg_events(OnComboxBoxSelection: [App::printer_chosen])]
     a_printer: nwg::ComboBox<String>,
 
     #[nwg_control(parent: tab_admin, text: "3. Driver:", size: (170, 24), position: (12, 182), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     a_l3: nwg::Label,
-    #[nwg_control(parent: tab_admin, size: (385, 30), position: (185, 178), font: Some(&data.font))]
+    #[nwg_control(parent: tab_admin, size: (465, 30), position: (185, 178), font: Some(&data.font))]
     a_driver: nwg::ComboBox<String>,
-    #[nwg_control(parent: tab_admin, text: "Install from .inf ...", size: (160, 30), position: (580, 178), font: Some(&data.font))]
+    #[nwg_control(parent: tab_admin, text: "Install from .inf ...", size: (160, 30), position: (660, 178), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::pick_inf])]
     a_inf_btn: nwg::Button,
 
@@ -166,7 +230,7 @@ pub struct App {
     pa_user: nwg::TextInput,
     #[nwg_control(parent: tab_admin, text: "", size: (150, 26), position: (345, 221), font: Some(&data.font), password: Some('●'))]
     pa_pass: nwg::TextInput,
-    #[nwg_control(parent: tab_admin, text: "only needed to upload a new driver", size: (240, 24), position: (505, 224), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_admin, text: "only needed to upload a new driver", size: (320, 24), position: (505, 224), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     a_l4b: nwg::Label,
 
     #[nwg_control(parent: tab_admin, text: "5. Upload and link", size: (240, 40), position: (12, 262), font: Some(&data.font_bold))]
@@ -175,8 +239,11 @@ pub struct App {
     #[nwg_control(parent: tab_admin, text: "Use Windows' own IPP driver instead", size: (300, 40), position: (265, 262), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::admin_ipp])]
     a_ipp_btn: nwg::Button,
+    #[nwg_control(parent: tab_admin, text: "Guides (web)", size: (165, 40), position: (657, 262), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::open_guides])]
+    a_guides_btn: nwg::Button,
 
-    #[nwg_control(parent: tab_admin, text: "", size: (730, 340), position: (12, 314), readonly: true, font: Some(&data.font_log),
+    #[nwg_control(parent: tab_admin, text: "", size: (810, 400), position: (12, 314), readonly: true, font: Some(&data.font_log),
         flags: "VISIBLE|VSCROLL|AUTOVSCROLL")]
     a_log: nwg::TextBox,
 
@@ -185,17 +252,31 @@ pub struct App {
     notice: nwg::Notice,
 
     state: RefCell<State>,
+    theme: theme::Theme,
+    color_handlers: RefCell<Vec<nwg::RawEventHandler>>,
 }
 
 impl App {
     fn start(&self) {
+        self.theme.set_accent(&[&self.title.handle, &self.s_title.handle, &self.a_title.handle]);
+        self.theme.set_status_control(&self.hint.handle);
+        for (i, tab) in [&self.tab_setup, &self.tab_scan, &self.tab_admin].iter().enumerate() {
+            if let Some(h) = self.theme.bind(&tab.handle, 0x1_0000 + i) {
+                self.color_handlers.borrow_mut().push(h);
+            }
+        }
         self.show_login(false);
+        self.direct_chk.set_visible(false);
         self.set_admin_enabled(false);
         self.state.borrow_mut().api = Arc::new(Mutex::new(None));
         self.state.borrow_mut().cfg = Some(setup::load_config());
         self.append(1, "Step 1: type the dashboard password and click Log in.");
-        if std::env::args().any(|a| a == "--admin") {
+        self.append(2, "Click 'Check scan folders' (after 'Set up this PC', which saves the login).");
+        if std::env::args().any(|a| a == "--scan") {
             self.tabs.set_selected_tab(1);
+        }
+        if std::env::args().any(|a| a == "--admin") {
+            self.tabs.set_selected_tab(2);
             self.a_pass.set_focus();
         }
         self.run_checks();
@@ -239,14 +320,59 @@ impl App {
             st.log_text[pane].push_str("\r\n");
             st.log_text[pane].clone()
         };
-        let tb = if pane == 0 { &self.log } else { &self.a_log };
+        let tb = match pane {
+            0 => &self.log,
+            1 => &self.a_log,
+            _ => &self.s_log,
+        };
         tb.set_text(&text);
         tb.scroll_lastline();
+    }
+
+    /// The status line under the log: green for success, red for problems, amber while working.
+    fn say(&self, text: &str) {
+        let t = text.to_lowercase();
+        let color = if t.starts_with("success") {
+            theme::GOOD
+        } else if ["problem", "cannot", "refused", "wrong", "'admin' is", "please type", "to create the user"]
+            .iter()
+            .any(|w| t.contains(w))
+        {
+            theme::BAD
+        } else if t.starts_with("setting up") || t.starts_with("checking") {
+            theme::BUSY
+        } else {
+            theme::ACCENT
+        };
+        self.theme.set_status_color(color);
+        self.hint.set_text(text);
     }
 
     fn set_login_enabled(&self, on: bool) {
         self.user.set_enabled(on);
         self.pass.set_enabled(on);
+        self.create_chk.set_enabled(on);
+        self.d_user.set_enabled(on);
+        self.d_pass.set_enabled(on);
+    }
+
+    fn creating(&self) -> bool {
+        self.create_chk.check_state() == nwg::CheckBoxState::Checked
+    }
+
+    /// "Create this user": the dashboard login boxes appear only when it is ticked.
+    fn create_toggled(&self) {
+        let on = self.creating() && self.create_chk.visible();
+        self.l_dash.set_visible(on);
+        self.d_user.set_visible(on);
+        self.d_pass.set_visible(on);
+        if on {
+            self.l_pass.set_text("New password:");
+            self.say("Type the new user's name and password, and the dashboard password, then click \"Set up printers\".");
+            if self.user.text().trim().is_empty() { self.user.set_focus() } else { self.d_pass.set_focus() }
+        } else {
+            self.l_pass.set_text("Password:");
+        }
     }
 
     /// The login boxes are shown only when the server wants a login from this PC.
@@ -256,7 +382,9 @@ impl App {
         }
         self.user.set_visible(on);
         self.pass.set_visible(on);
+        self.create_chk.set_visible(on);
         self.set_login_enabled(on);
+        self.create_toggled();
     }
 
     fn set_admin_enabled(&self, on: bool) {
@@ -275,7 +403,7 @@ impl App {
         let Some((tx, notice)) = self.new_job() else { return };
         let cfg = self.state.borrow().cfg.clone().unwrap();
         self.go_btn.set_enabled(false);
-        self.hint.set_text("Checking the server ...");
+        self.say("Checking the server ...");
         std::thread::spawn(move || {
             let mut r = Reporter::new(tx, notice, None);
             let (c, cfg) = setup::run_checks(&cfg, &mut r);
@@ -304,28 +432,47 @@ impl App {
         let login = if login_ok {
             None
         } else {
-            let user = self.user.text().trim().to_string();
+            let user = self.user.text().trim().to_lowercase();
             let pass = self.pass.text();
             if user.is_empty() || pass.is_empty() {
-                self.hint.set_text("Please type the printsrv username and password first.");
+                self.say("Please type the printsrv username and password first.");
                 self.user.set_focus();
                 return;
             }
-            Some(Login { user, pass })
+            if user == "admin" {
+                self.say("'admin' is the dashboard login, not a printing account. Type the person's \
+                    printsrv user - or tick 'Create this printsrv user' to make one.");
+                self.user.set_focus();
+                return;
+            }
+            let create = if self.creating() {
+                let (du, dp) = (self.d_user.text().trim().to_string(), self.d_pass.text());
+                if du.is_empty() || dp.is_empty() {
+                    self.say("To create the user, type the dashboard login (e.g. admin) and its password.");
+                    self.d_pass.set_focus();
+                    return;
+                }
+                Some((du, dp))
+            } else {
+                None
+            };
+            Some(Login { user, pass, create })
         };
         let clean = self.clean.check_state() == nwg::CheckBoxState::Checked;
+        let remove_direct = self.direct_chk.visible() && self.direct_chk.check_state() == nwg::CheckBoxState::Checked;
         let Some(cfg) = self.cfg() else { return };
         let checks = self.state.borrow().checks.clone();
         let Some((tx, notice)) = self.new_job() else { return };
         self.set_login_enabled(false);
         self.clean.set_enabled(false);
+        self.direct_chk.set_enabled(false);
         self.go_btn.set_enabled(false);
         self.close_btn.set_enabled(false);
-        self.hint.set_text("Setting up - this takes 1 to 3 minutes. Please do not close this window.");
+        self.say("Setting up - this takes 1 to 3 minutes. Please do not close this window.");
         self.append(0, "");
         std::thread::spawn(move || {
             let mut r = Reporter::new(tx, notice, setup::open_log());
-            setup::run_setup(&cfg, &checks, login, clean, &mut r);
+            setup::run_setup(&cfg, &checks, login, clean, remove_direct, &mut r);
         });
     }
 
@@ -338,26 +485,29 @@ impl App {
                 st.cfg = Some(Ok(cfg));
             }
         }
-        if !c.summary.is_empty() {
+        if c.summary.is_empty() {
+            self.info.set_text("Server: not reached yet");
+        } else {
             self.info.set_text(&c.summary);
         }
         self.go_btn.set_enabled(true);
         if !c.ok {
             self.go_btn.set_text("Retry");
-            self.hint.set_text("The setup cannot start yet - see the lines marked ✖ and what to do.");
+            self.say("The setup cannot start yet - see the lines marked ✖ and what to do.");
             return;
         }
         self.go_btn.set_text("Set up printers");
+        self.direct_chk.set_visible(!c.direct.is_empty());
         if c.unfinished {
             self.clean.set_check_state(nwg::CheckBoxState::Checked);
         }
         if c.login_ok {
             self.show_login(false);
-            self.hint.set_text("Everything is ready. Click \"Set up printers\".");
+            self.say("Everything is ready. Click \"Set up printers\".");
             self.go_btn.set_focus();
         } else {
             self.show_login(true);
-            self.hint.set_text("Type the printsrv username and password, then click \"Set up printers\".");
+            self.say("Type the printsrv username and password, then click \"Set up printers\".");
             self.user.set_focus();
         }
     }
@@ -373,7 +523,7 @@ impl App {
         self.go_btn.set_text("Done");
         self.append(0, "");
         if failures == 0 {
-            self.hint.set_text("SUCCESS - the printers are set up.");
+            self.say("SUCCESS - the printers are set up.");
             self.append(0, "WHAT TO DO NOW");
             self.append(0, "  1. Print a test page: Settings > Bluetooth & devices > Printers &");
             self.append(0, "     scanners > (a printer) > Printer properties > Print Test Page.");
@@ -381,13 +531,14 @@ impl App {
             self.append(0, "  3. Other people on this PC just sign in - printers come by themselves.");
             self.append(0, "  4. Problems later? Run check-printers.bat or this program again.");
         } else {
-            self.hint.set_text(&format!("Finished with {failures} problem(s) - see the lines marked ✖ and what to do."));
+            self.say(&format!("Finished with {failures} problem(s) - see the lines marked ✖ and what to do."));
             self.append(0, "WHAT TO DO NOW");
             self.append(0, "  1. Read the lines marked ✖ above: each one says what to do.");
             self.append(0, "  2. Then start this program again - it checks everything again.");
             self.append(0, "  3. Still not working? Tick \"Remove the old printsrv setup first\"");
             self.append(0, "     and run it again, or send a photo of this window and the log");
             self.append(0, &format!("     ({}) to the IT person.", setup::LOG_DIR));
+            self.append(0, "  4. Help: button 'Setup guides (web)' - Troubleshooting section.");
         }
     }
 
@@ -565,7 +716,7 @@ impl App {
         }
         if ok && !self.state.borrow().done {
             self.go_btn.set_text("Retry");
-            self.hint.set_text("The printers changed on the server: click Retry to check again.");
+            self.say("The printers changed on the server: click Retry to check again.");
         }
     }
 
@@ -603,14 +754,89 @@ impl App {
                     self.go_btn.set_enabled(true);
                     self.close_btn.set_enabled(true);
                     self.pass.set_text("");
-                    self.hint.set_text(&format!("Login refused: {why}. Type the printsrv username and password again."));
+                    self.d_pass.set_text("");
+                    self.say(&format!("{why}. Try again - no account yet? Tick 'Create this printsrv user'."));
                     self.user.set_focus();
                 }
                 Msg::Finished(failures) => self.finished(failures),
                 Msg::AdminReady(p, d) => self.admin_ready(p, d),
                 Msg::AdminDone(ok) => self.admin_done(ok),
+                Msg::ScanDone(f) => self.scan_done(f),
             }
         }
+    }
+
+    // ---------------------------------------------------------------- tab: Scan folders
+
+    fn scan_cfg(&self) -> Config {
+        self.cfg().unwrap_or_else(|| setup::load_config().unwrap())
+    }
+
+    fn set_scan_enabled(&self, on: bool) {
+        self.s_check_btn.set_enabled(on);
+        self.s_map_btn.set_enabled(on);
+    }
+
+    fn scan_check(&self) {
+        let (cfg, target) = (self.scan_cfg(), self.target());
+        let Some((tx, notice)) = self.new_job() else { return };
+        self.set_scan_enabled(false);
+        self.append(2, "");
+        std::thread::spawn(move || {
+            let mut r = Reporter::new(tx, notice, None);
+            r.pane = 2;
+            scan::check(&cfg, &target, &mut r);
+        });
+    }
+
+    fn scan_map(&self) {
+        let (cfg, target) = (self.scan_cfg(), self.target());
+        let Some((tx, notice)) = self.new_job() else { return };
+        self.set_scan_enabled(false);
+        self.append(2, "");
+        std::thread::spawn(move || {
+            let mut r = Reporter::new(tx, notice, None);
+            r.pane = 2;
+            scan::connect(&cfg, &target, &mut r);
+        });
+    }
+
+    fn scan_open(&self) {
+        let d = self.scan_cfg().scan_drive;
+        let d = if d.is_empty() { "S".to_string() } else { d };
+        // S: if it is connected for this user, else the share itself
+        if scan::remembered(&d).is_some_and(|p| p.to_lowercase().ends_with(r"\scan")) {
+            scan::open(&format!(r"{d}:\"));
+        } else {
+            scan::open(&format!(r"\\{}\scan", self.target()));
+        }
+    }
+
+    fn scan_open_folder(&self) {
+        let Some(f) = self.s_folder.selection_string() else {
+            self.append(2, "   ! click 'Check scan folders' first, then choose a folder");
+            return;
+        };
+        scan::open(&format!(r"\\{}\scan\{f}", self.target()));
+    }
+
+    fn scan_done(&self, folders: Vec<String>) {
+        self.state.borrow_mut().busy = false;
+        self.set_scan_enabled(true);
+        let first = !folders.is_empty();
+        self.s_folder.set_collection(folders);
+        if first {
+            self.s_folder.set_selection(Some(0));
+        }
+    }
+
+    /// Opens the install and setup guides on GitHub (server install, PCs, drivers, troubleshooting).
+    /// Started through Explorer, so the browser does not run with administrator rights.
+    fn open_guides(&self) {
+        let res = win::run("explorer.exe", &[GUIDES_URL], 10);
+        let _ = res;
+        let pane = [0, 2, 1].get(self.tabs.selected_tab()).copied().unwrap_or(0); // tab -> log
+        self.append(pane, &format!("     Guides: {GUIDES_URL}"));
     }
 
     fn exit(&self) {
