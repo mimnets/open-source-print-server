@@ -234,6 +234,9 @@ drivers, dashboard config, usage logs). Copy it off the server regularly. Restor
 | `0x000006d1` when adding a printer | setup sets `ForceCSREMFDespooling=0`; restart the PC's print spooler |
 | `0x00000bcb` / Windows asks for a driver | the vendor driver is not attached: add the printer again with a registered driver, or use the built-in (IPP) driver |
 | Printer refuses the vendor driver (`0x4EC`) | use "Windows built-in driver (IPP Class Driver)" for that printer |
+| Installer: "The specified printer already exists" for an IPP printer | Windows' IPP setup refuses some printers; the setup then uses Windows' PostScript driver (`Microsoft PS Class Driver` + port `http://SERVER-IP:631/printers/NAME`) by itself. By hand: dashboard → PC setup → "Add a printer by hand" |
+| Installer: a "driver from the server" printer fails (error 10 or 87) | the setup adds it with Windows' own driver instead (it prints and is counted); upload the vendor driver again (tab *Printer drivers (admin)*) to try again |
+| Add a printer by hand | dashboard → **PC setup → "Add a printer by hand"**, PowerShell as administrator: A) `Add-Printer -Name "NAME (printsrv)" -IppURL "http://SERVER-IP:631/printers/NAME"`; B) `Add-PrinterDriver -Name "Microsoft PS Class Driver"`, then `Add-Printer -Name "NAME (printsrv)" -DriverName "Microsoft PS Class Driver" -PortName "http://SERVER-IP:631/printers/NAME"`; C) Add a printer → shared printer by name `\\printsrv\NAME` (vendor driver) |
 | Blank pages | paper size: the default is A4 on the server — check the printer's trays |
 | A queue shows "stopped" | fix the printer (paper, jam), then `sudo cupsenable QUEUE` |
 | Dashboard keeps asking to log in | clear the browser's cookies for the server |

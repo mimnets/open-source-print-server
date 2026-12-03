@@ -120,6 +120,34 @@ ping printsrv
 - ড্যাশবোর্ডে: **Jobs**-এ জবটা দেখা যাবে, **Usage**-এ পেজ গোনা হবে।
 - File Explorer-এ `S:` খুলুন (স্ক্যান ফোল্ডার)।
 
+### ২.৪ কোনো প্রিন্টার যোগ না হলে: হাতে যোগ করুন
+সেটআপ নিজে প্রতিটি প্রিন্টার যোগ করে, আর Windows রাজি না হলে পরের পদ্ধতি চেষ্টা করে।
+তবুও কোনো প্রিন্টার না হলে ওই ল্যাপটপে হাতে করুন (PowerShell **administrator হিসেবে**)।
+ড্যাশবোর্ডের (Printers) প্রিন্টারের নাম ব্যবহার করুন, যেমন `EPSON-L805`।
+
+**A — Windows-এর নিজের IPP ড্রাইভার (নতুন পদ্ধতি, আগে এটা):**
+```
+Add-Printer -Name "EPSON-L805 (printsrv)" -IppURL "http://SERVER-IP:631/printers/EPSON-L805"
+```
+অথবা: Settings → Bluetooth & devices → Printers & scanners → Add device → Add manually →
+"Add a printer using an IP address or hostname" → Device type **IPP Device** →
+`http://SERVER-IP:631/printers/EPSON-L805`।
+
+**B — Windows-এর PostScript ড্রাইভার (পুরনো পদ্ধতি, A যদি বলে "The specified printer already exists"):**
+```
+Add-PrinterDriver -Name "Microsoft PS Class Driver"
+Add-Printer -Name "EPSON-L805 (printsrv)" -DriverName "Microsoft PS Class Driver" -PortName "http://SERVER-IP:631/printers/EPSON-L805"
+```
+অথবা: Control Panel → Devices and Printers → Add a printer → "The printer that I want isn't listed" →
+"Select a shared printer by name" → `http://SERVER-IP:631/printers/EPSON-L805` → Microsoft → **Microsoft PS Class Driver**।
+
+**C — সার্ভার থেকে কোম্পানির ড্রাইভার** (শুধু যে প্রিন্টারে "driver from the server" দেওয়া):
+Add a printer → "Select a shared printer by name" → `\\printsrv\TOSHIBA-STUDIO2329A`।
+
+তিনটিই সার্ভারের মাধ্যমে প্রিন্ট করে (পাতা গোনা হয়)। পরে একটা টেস্ট পেজ প্রিন্ট করুন।
+Windows যদি বলে নামটা আগেই আছে, পুরনোটা আগে মুছুন (Printers & scanners → প্রিন্টার → Remove)।
+ড্যাশবোর্ডের **PC setup → "Add a printer by hand"** পেজে আপনার প্রিন্টারের নামসহ একই ধাপ আছে।
+
 ---
 
 ## পর্ব ৩ — নতুন ভার্সনে আপডেট

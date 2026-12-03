@@ -38,6 +38,37 @@
       <code>save-login.bat</code> (not as administrator) and types their print username and password once.</p>
   </section>
 
+  <section class="card wide">
+    <h2>Add a printer by hand (if the setup cannot)</h2>
+    {% set host = conf.get('SERVER_IP') or srv %}
+    {% set first = printers[0].name if printers else 'PRINTER' %}
+    <p>The setup adds each printer one of three ways and tries the next one if Windows refuses.
+      You can do the same by hand, on that PC. Printers on this server:
+      {% for p in printers %}<code>{{ p.name }}</code>{{ ', ' if not loop.last }}{% else %}<em>see Printers</em>{% endfor %}.
+      Below, <code>{{ first }}</code> is an example — use the printer's name.</p>
+    <ol>
+      <li><strong>Windows' own IPP driver (new way, works for most printers).</strong>
+        Settings → Bluetooth &amp; devices → Printers &amp; scanners → <em>Add device</em> → <em>Add manually</em> →
+        <em>Add a printer using an IP address or hostname</em> → Device type <em>IPP Device</em> →
+        <code>http://{{ host }}:631/printers/{{ first }}</code>.<br>
+        Or PowerShell as administrator:
+        <pre>Add-Printer -Name "{{ first }} (printsrv)" -IppURL "http://{{ host }}:631/printers/{{ first }}"</pre></li>
+      <li><strong>Windows' PostScript driver (older way, when the new way says "The specified printer already exists").</strong>
+        Control Panel → Devices and Printers → <em>Add a printer</em> → <em>The printer that I want isn't listed</em> →
+        <em>Select a shared printer by name</em> → <code>http://{{ host }}:631/printers/{{ first }}</code> →
+        Manufacturer <em>Microsoft</em>, printer <em>Microsoft PS Class Driver</em>.<br>
+        Or PowerShell as administrator:
+        <pre>Add-PrinterDriver -Name "Microsoft PS Class Driver"
+Add-Printer -Name "{{ first }} (printsrv)" -DriverName "Microsoft PS Class Driver" -PortName "http://{{ host }}:631/printers/{{ first }}"</pre></li>
+      <li><strong>Vendor driver from the server</strong> (only printers set to "driver from the server" on the Printers page):
+        <em>Add a printer</em> → <em>Select a shared printer by name</em> → <code>\\{{ srv }}\{{ first }}</code>
+        (login: the person's printsrv username and password).</li>
+    </ol>
+    <p><small class="muted">All three print through the server, so the pages are counted. Print a test page afterwards.
+      Remove an old copy first if Windows says the name is taken (Printers &amp; scanners → printer → Remove).
+      Old printers that print straight to the copier (not "(printsrv)") are not counted — remove them once the printsrv one works.</small></p>
+  </section>
+
   <section class="card">
     <h2>Mac</h2>
     <p><a class="btn active" href="{{ url_for('download_mac') }}">Download Mac setup</a></p>

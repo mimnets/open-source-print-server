@@ -121,6 +121,34 @@ Without the .exe: right-click `setup-printers.bat` → **Run as administrator** 
 - On the dashboard: **Jobs** shows the job, **Usage** counts the pages.
 - Open `S:` in File Explorer (scan folder).
 
+### 2.4 If a printer is not added: add it by hand
+The setup adds each printer automatically and tries the next way if Windows refuses.
+If a printer still fails, do it by hand on that laptop (PowerShell **as administrator**).
+Use the printer's name from the dashboard (Printers), e.g. `EPSON-L805`.
+
+**A — Windows' own IPP driver (new way, try first):**
+```
+Add-Printer -Name "EPSON-L805 (printsrv)" -IppURL "http://SERVER-IP:631/printers/EPSON-L805"
+```
+Or: Settings → Bluetooth & devices → Printers & scanners → Add device → Add manually →
+"Add a printer using an IP address or hostname" → Device type **IPP Device** →
+`http://SERVER-IP:631/printers/EPSON-L805`.
+
+**B — Windows' PostScript driver (older way, if A says "The specified printer already exists"):**
+```
+Add-PrinterDriver -Name "Microsoft PS Class Driver"
+Add-Printer -Name "EPSON-L805 (printsrv)" -DriverName "Microsoft PS Class Driver" -PortName "http://SERVER-IP:631/printers/EPSON-L805"
+```
+Or: Control Panel → Devices and Printers → Add a printer → "The printer that I want isn't listed" →
+"Select a shared printer by name" → `http://SERVER-IP:631/printers/EPSON-L805` → Microsoft → **Microsoft PS Class Driver**.
+
+**C — vendor driver from the server** (only printers set to "driver from the server"):
+Add a printer → "Select a shared printer by name" → `\\printsrv\TOSHIBA-STUDIO2329A`.
+
+All three print through the server (pages are counted). Print a test page afterwards.
+If Windows says the name is taken, remove the old copy first (Printers & scanners → printer → Remove).
+The dashboard page **PC setup → "Add a printer by hand"** shows the same with your printer names.
+
 ---
 
 ## Part 3 — Updating to a newer version

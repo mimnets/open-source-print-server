@@ -56,6 +56,8 @@ td.actions form + form { margin-left: 8px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 4px 18px 12px; }
 .card ol { padding-left: 20px; }
 .card li { margin-bottom: 6px; }
+.card.wide { grid-column: 1 / -1; }
+.card pre { white-space: pre-wrap; word-break: break-all; background: #f4f6f8; padding: 6px 8px; border-radius: 4px; font-size: 12px; }
 .login .hint a { color: var(--accent); }
 .right { float: right; }
 .steps { display: grid; gap: 14px; max-width: 980px; }

@@ -818,6 +818,7 @@ fn add_ipp_printers(cfg: &Config, target: &str, fallback: &[String], r: &mut Rep
                 refused.push(p);
                 if pass == 1 {
                     r.fail(format!("{} (printsrv): {msg}", p.name));
+                    manual_steps(cfg, target, p, r);
                 }
             }
         }
@@ -831,17 +832,33 @@ fn add_ipp_printers(cfg: &Config, target: &str, fallback: &[String], r: &mut Rep
     }
 }
 
+/// How to add this printer by hand (both automatic ways failed). Also on the dashboard's
+/// PC setup page and in the guides.
+fn manual_steps(cfg: &Config, target: &str, p: &Printer, r: &mut Reporter) {
+    let host = if cfg.ip.is_empty() { target } else { cfg.ip.as_str() };
+    let url = format!("http://{host}:631/printers/{}", p.name);
+    let n = &p.name;
+    r.info("   Add it by hand (PowerShell as administrator), try A, then B:");
+    r.info(format!("   A (Windows' IPP driver):   Add-Printer -Name \"{n} (printsrv)\" -IppURL \"{url}\""));
+    r.info("   B (Windows' PostScript driver):");
+    r.info("     Add-PrinterDriver -Name \"Microsoft PS Class Driver\"");
+    r.info(format!(
+        "     Add-Printer -Name \"{n} (printsrv)\" -DriverName \"Microsoft PS Class Driver\" -PortName \"{url}\""
+    ));
+    r.info(format!("   Or: Settings > Printers & scanners > Add device > Add manually > IPP Device > {url}"));
+    r.info("   Step by step: dashboard > PC setup > 'Add a printer by hand'.");
+}
+
 /// Adds one IPP printer. `first`: on failure only a warning (it is tried again after a repair).
 fn add_ipp_one(cfg: &Config, target: &str, p: &Printer, first: bool, r: &mut Reporter) -> Result<(), String> {
     {
         let name = format!("{} (printsrv)", p.name);
         let url = format!("http://{target}:631/printers/{}", p.name);
-        // the other address of the server (IP or name), tried if the first one is refused
-        let other = if target == cfg.server && !cfg.ip.is_empty() { cfg.ip.as_str() } else { cfg.server.as_str() };
-        let url2 = format!("http://{other}:631/printers/{}", p.name);
+        // the http port of the fallback: by IP (the name can resolve to IPv6 first)
+        let urlip = format!("http://{}:631/printers/{}", if cfg.ip.is_empty() { target } else { cfg.ip.as_str() }, p.name);
         r.info(format!("adding {name} (can take up to a minute) ..."));
         let script = format!(
-            "$ErrorActionPreference='Stop'; $name='{name}'; $url='{url}'; $url2='{url2}'
+            "$ErrorActionPreference='Stop'; $name='{name}'; $url='{url}'; $urlip='{urlip}'
 function Show-Diag($e) {{
   'DIAG error: ' + $e.Exception.Message + ' | id ' + $e.FullyQualifiedErrorId + ' | hresult ' + ('0x{{0:X8}}' -f $e.Exception.HResult)
   Get-Printer -EA SilentlyContinue | ForEach-Object {{ 'DIAG printer: ' + $_.Name + ' | ' + $_.PortName + ' | ' + $_.DriverName + ' | ' + $_.PrinterStatus }}
@@ -854,11 +871,16 @@ try {{
     try {{ Add-Printer -Name $name -IppURL $url }}
     catch {{
       Show-Diag $_
-      Start-Sleep -Seconds 5
-      foreach ($u in @($url, $url2)) {{
-        if (Get-Printer -Name $name -EA SilentlyContinue) {{ break }}
-        Start-Sleep -Seconds 3
-        try {{ Add-Printer -Name $name -IppURL $u; 'URL ' + $u }} catch {{ 'DIAG retry ' + $u + ': ' + $_.Exception.Message }}
+      Start-Sleep -Seconds 3
+      # Windows' IPP setup refuses some printers ('already exists') for reasons it does not show.
+      # The older way works: Windows' PostScript class driver + an http port to the server's
+      # queue; the server turns PostScript into the copier's own language.
+      if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
+        try {{
+          Add-PrinterDriver -Name 'Microsoft PS Class Driver' -EA SilentlyContinue
+          Add-Printer -Name $name -DriverName 'Microsoft PS Class Driver' -PortName $urlip
+          'METHOD ps'
+        }} catch {{ 'DIAG ps method: ' + $_.Exception.Message }}
       }}
       if (-not (Get-Printer -Name $name -EA SilentlyContinue)) {{
         $same = Get-Printer -EA SilentlyContinue | Where-Object {{ $_.PortName -eq $url -or $_.PortName -like '*/printers/{q}' }} | Select-Object -First 1
@@ -873,7 +895,7 @@ try {{
         let res = win::powershell(&script, 180);
         let out = res.output;
         // details for the log file only (what Windows had when it refused)
-        for l in out.lines().filter(|l| l.starts_with("DIAG ") || l.starts_with("CLEARED ") || l.starts_with("URL ")) {
+        for l in out.lines().filter(|l| l.starts_with("DIAG ")) {
             r.log_only(l);
         }
         if let Some(l) = out.lines().find(|l| l.starts_with("RENAMED ")) {
@@ -881,7 +903,12 @@ try {{
         }
         let msg = if res.code == Some(0) {
             let drv = out.lines().find_map(|l| l.strip_prefix("DRIVER ")).unwrap_or("?");
-            r.ok(format!("{name}  ({url}, driver: {drv})"));
+            if out.lines().any(|l| l == "METHOD ps") {
+                r.ok(format!("{name}  ({urlip}, driver: {drv})"));
+                r.info("   Windows refused its IPP setup for this printer, so it uses Windows' PostScript driver - prints the same.");
+            } else {
+                r.ok(format!("{name}  ({url}, driver: {drv})"));
+            }
             return Ok(());
         } else if res.code.is_none() {
             "Windows did not finish adding it within 3 minutes".to_string()

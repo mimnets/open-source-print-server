@@ -870,7 +870,11 @@ def download_driver_upload():
 @app.route("/pc-setup")
 def pc_setup():
     """Public: download page for setting up a PC (no passwords in these files)."""
-    return render_template("pc_setup.html", page="pc-setup", conf=server_conf())
+    try:  # for "Add a printer by hand" (CUPS may be stopped: the page still works)
+        printers = [p for p in windows_printer_list() if p["windows_mode"] != "none"]
+    except Exception:  # noqa: BLE001
+        printers = []
+    return render_template("pc_setup.html", page="pc-setup", conf=server_conf(), printers=printers)
 
 
 @app.route("/download/windows-setup.zip")

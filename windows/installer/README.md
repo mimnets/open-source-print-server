@@ -38,6 +38,12 @@ environment is incorrect"), the setup adds it with Windows' own IPP driver inste
 prints, and says so. The next run tries the server's driver again. To fix it for every PC, upload
 the driver again in tab "Printer drivers (admin)", or switch that printer to Windows' own IPP driver.
 
+Windows' own IPP setup (`Add-Printer -IppURL`) refuses some printers with "The specified printer
+already exists", even printers the PC never had. The setup then adds the printer the older way:
+Windows' built-in "Microsoft PS Class Driver" with an http port to the server's queue
+(`http://SERVER-IP:631/printers/NAME`). The server turns the PostScript into the copier's own
+language, so it prints the same and the pages are counted.
+
 An interrupted printer delete can leave the print spooler with printsrv printers that no longer
 load (for example "NAME (printsrv),1"). Windows then refuses to add them again ("The specified
 printer already exists"), and calls to the server time out. The setup notices this and repairs
