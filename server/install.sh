@@ -206,6 +206,16 @@ install -m 0644 "$tmp" "$SMB"; rm -f "$tmp"
 systemctl enable --now smbd nmbd >/dev/null 2>&1
 systemctl restart smbd nmbd
 ok "Samba: \\\\${SERVER_NAME}\\<printer>, \\\\${SERVER_NAME}\\print\$, \\\\${SERVER_NAME}\\scan"
+# Vendor drivers: Samba forgets which driver belongs to a printer when the queue is
+# renamed or made again, and Windows then refuses \\server\PRINTER with error 87.
+# Link them again on every install/update (needs drivers registered before).
+if compgen -G "/var/lib/samba/printers/vcl-manifests/*.txt" >/dev/null; then
+  if out=$("$REPO/server/register-drivers.sh" --bind-only 2>&1); then
+    grep -E '  ->  ' <<<"$out" | sed -E 's/\x1b\[[0-9;]*m//g; s/^ *(OK)? */  vendor driver: /' || true
+  else
+    warn "vendor drivers not linked to all printers:"; grep -E 'WARN' <<<"$out" | sed 's/^/  /' || true
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 step "7/9 Avahi (Mac discovery)"
@@ -274,6 +284,11 @@ exec "$REPO/server/backup.sh" --quiet
 EOF
 chmod 0755 /etc/cron.daily/vcl-printsrv-backup
 ok "daily backup to /var/backups/vcl-printsrv"
+# Vendor drivers: link them again if Samba lost the link (checked every 5 minutes)
+printf '%s\n' "*/5 * * * * root /bin/bash $REPO/server/keep-drivers-linked.sh >/dev/null 2>&1" \
+  > /etc/cron.d/printsrv-keep-drivers-linked
+chmod 0644 /etc/cron.d/printsrv-keep-drivers-linked
+ok "vendor driver links checked every 5 minutes"
 
 # ---------------------------------------------------------------------------
 step "9/9 Firewall (ufw)"

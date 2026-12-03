@@ -203,8 +203,11 @@ pub fn add_connection(unc: &str) -> Result<(), u32> {
 pub fn remove_printer(name: &str) -> Result<(), u32> {
     let n = w(name);
     unsafe {
-        if name.starts_with(r"\\") && DeletePrinterConnectionW(n.as_ptr()) != 0 {
-            return Ok(());
+        if name.starts_with(r"\\") {
+            // Only ever the connection on this PC. Never DeletePrinter on a \\server\queue
+            // name: with a print-admin login that deletes the printer ON THE SERVER (Samba
+            // then makes it again from CUPS, without its vendor driver -> error 87 on PCs).
+            return if DeletePrinterConnectionW(n.as_ptr()) != 0 { Ok(()) } else { Err(last_error()) };
         }
         let mut h: HANDLE = std::mem::zeroed();
         let mut def: PRINTER_DEFAULTSW = std::mem::zeroed();
