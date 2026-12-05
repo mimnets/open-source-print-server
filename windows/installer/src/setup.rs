@@ -697,17 +697,23 @@ fn add_smb_printers(cfg: &Config, target: &str, skip: &[String], r: &mut Reporte
     restart_spooler(r, false);
 
     r.step("Checking each printer (downloads the driver from the server)");
-    let have: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
     for p in &list {
         let unc = format!(r"\\{target}\{}", p.name);
-        if !have.contains(&unc.to_lowercase()) {
+        // The machine-wide connection (printui /ga) shows up only some seconds after the
+        // spooler restart. Calling AddPrinterConnection on top of it fails with error 10
+        // although the printer works - so wait for it, and check again after an error.
+        if !smb_connected(target, p, 20) {
             if let Err(e) = win::add_connection(&unc) {
-                r.warn(format!("{unc}: {}", win::err_text(e)));
-                r.info(format!("   {}", hint_for(e)));
-                r.info(format!("   {} is added with Windows' own driver instead (below), so it prints anyway.", p.name));
-                printui(&["/gd", &format!("/n{unc}"), "/q"]); // no half-added entry
-                failed.push(p.name.clone());
-                continue;
+                if smb_connected(target, p, 5) {
+                    r.log_only(&format!("{unc}: AddPrinterConnection said error {e}, but the connection and driver are there"));
+                } else {
+                    r.warn(format!("{unc}: {}", win::err_text(e)));
+                    r.info(format!("   {}", hint_for(e)));
+                    r.info(format!("   {} is added with Windows' own driver instead (below), so it prints anyway.", p.name));
+                    printui(&["/gd", &format!("/n{unc}"), "/q"]); // no half-added entry
+                    failed.push(p.name.clone());
+                    continue;
+                }
             }
         }
         match win::printer_driver(&unc) {
@@ -723,6 +729,36 @@ fn add_smb_printers(cfg: &Config, target: &str, skip: &[String], r: &mut Reporte
         }
     }
     failed
+}
+
+/// True when \\target\QUEUE is on this PC: in the printer list, or as a machine-wide
+/// connection (printui /ga) whose vendor driver is installed. Waits up to `secs` seconds.
+fn smb_connected(target: &str, p: &Printer, secs: u64) -> bool {
+    let unc = format!(r"\\{target}\{}", p.name).to_lowercase();
+    let conn_key = format!(r"SYSTEM\CurrentControlSet\Control\Print\Connections\,,{target},{}", p.name);
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let end = std::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        if win::list_printers().iter().any(|x| x.name.to_lowercase() == unc) {
+            return true;
+        }
+        if hklm.open_subkey(&conn_key).is_ok() && !p.driver.is_empty() && driver_installed(&p.driver) {
+            return true;
+        }
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The driver (Type 3, x64 or x86) is installed on this PC.
+fn driver_installed(name: &str) -> bool {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    ["Windows x64", "Windows NT x86"].iter().any(|env| {
+        hklm.open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Print\Environments\{env}\Drivers\Version-3\{name}"))
+            .is_ok()
+    })
 }
 
 fn hint_for(code: u32) -> &'static str {
