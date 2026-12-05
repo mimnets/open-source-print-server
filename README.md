@@ -115,6 +115,8 @@ From now on almost everything is done on the dashboard.
      printer. It must be a **Type 3 / "PCL" or "PS"** driver, not "V4". (The older way, the
      **driver upload tool** on the Add printer page and then **Register uploaded drivers**, still works.)
      Details and manual steps: [docs/windows-drivers.md](docs/windows-drivers.md).
+   - The **Printers** page shows a yellow banner for printers that give Windows PCs only the basic
+     driver, and a red one when a printer is linked to a driver that is missing on the server.
    - **Same settings on every PC** (A4, duplex, colour, department code …): set the printer's
      **Printing Defaults** once on the server — see [docs/printing-defaults.md](docs/printing-defaults.md).
 4. **Count pages** uses the printer's SNMP counter. Some printers have a "printer only" counter
@@ -253,7 +255,7 @@ drivers, dashboard config, usage logs). Copy it off the server regularly. Restor
 | Installer: a "driver from the server" printer fails (error 10 or 87) | the setup adds it with Windows' own driver instead (it prints and is counted); upload the vendor driver again (tab *Printer drivers (admin)*) to try again |
 | Add a printer by hand | dashboard → **PC setup → "Add a printer by hand"**, PowerShell as administrator: A) `Add-Printer -Name "NAME (printsrv)" -IppURL "http://SERVER-IP:631/printers/NAME"`; B) `Add-PrinterDriver -Name "Microsoft PS Class Driver"`, then `Add-Printer -Name "NAME (printsrv)" -DriverName "Microsoft PS Class Driver" -PortName "http://SERVER-IP:631/printers/NAME"`; C) Add a printer → shared printer by name `\\printsrv\NAME` (vendor driver) |
 | All printers (even "Microsoft Print to PDF") show **Not connected** after a restart | the Windows print spooler is set to start manually: run `printsrv-setup.exe` again (it sets it to Automatic), or services.msc → Print Spooler → Startup type **Automatic** → Start |
-| Settings → Printers & scanners shows `SystemSettings.ViewModel.SettingEntry` instead of the printer's settings | a display problem of the Windows Settings app with some older vendor drivers (e.g. Toshiba); the driver works. Open its settings from the program's **Print → Printer Properties**, or `control printers` → right-click → **Printing preferences** |
+| Settings → Printers & scanners shows `SystemSettings.ViewModel.SettingEntry` instead of the printer's settings | a display problem of the Windows Settings app with some older vendor drivers (e.g. Toshiba); the driver works. Open its settings with `printsrv-setup.exe` → **Printing preferences...** (bottom of "Set up this PC"), from the program's **Print → Printer Properties**, or `control printers` → right-click → **Printing preferences** |
 | Printing preferences differ between PCs / no vendor tabs | the printer still uses Windows' basic driver (upload its vendor driver), or users changed their own preferences: set the server's **Printing Defaults** and run *Set up this PC* with **Reset printing preferences** — [docs/printing-defaults.md](docs/printing-defaults.md) |
 | Blank pages | paper size: the default is A4 on the server — check the printer's trays |
 | A queue shows "stopped" | fix the printer (paper, jam), then `sudo cupsenable QUEUE` |

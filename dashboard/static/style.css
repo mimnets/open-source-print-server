@@ -33,6 +33,9 @@ button.danger { color: var(--bad); border-color: #f0b8b2; }
 header button { background: transparent; color: #c9d4e5; border-color: #3d5a85; }
 .flash { padding: 8px 12px; border-radius: 6px; background: #e7ebf0; }
 .flash.ok { background: #dcf3e4; } .flash.error { background: #fde4e1; }
+.banner { padding: 10px 14px; border-radius: 6px; margin: 0 0 14px; line-height: 1.5; border-left: 4px solid; }
+.banner.warn { background: #fff7e6; border-color: var(--warn); }
+.banner.error { background: #fde4e1; border-color: var(--bad); }
 .empty { color: var(--muted); padding: 16px 0; }
 .hint { color: var(--muted); font-size: 12px; }
 .est { color: var(--warn); cursor: help; }

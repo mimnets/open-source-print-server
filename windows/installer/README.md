@@ -41,6 +41,13 @@ the printers that do not use their vendor driver the driver now, e.g. after the 
 it in tab "Printer drivers (admin)". Printers that already work are not touched; a printer that
 still fails keeps its basic-driver copy, so it prints anyway.
 
+**Printing preferences...** (bottom of the tab): choose a printsrv printer and click it to open
+its classic Printing Preferences window with all of the vendor's tabs (paper, duplex, finishing,
+department code ...). It opens as the user signed in at the screen, because preferences belong to
+each user. Use it when the Windows 11 Settings page shows only
+`SystemSettings.ViewModel.SettingEntry` for a printer (a Settings app problem with some vendor
+drivers, e.g. Toshiba; the printer itself works).
+
 If a printer with the driver from the server cannot be added (for example error 10, "The
 environment is incorrect"), the setup adds it with Windows' own IPP driver instead, so it still
 prints, and says so. The next run tries the server's driver again. To fix it for every PC, upload

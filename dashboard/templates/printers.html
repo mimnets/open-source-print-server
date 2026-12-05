@@ -4,6 +4,24 @@
 {% block content %}
 <h1>Printers <small>refreshes every 30 s</small>
   <a class="btn active right" href="{{ url_for('printer_add_form') }}">+ Add printer</a></h1>
+{% if missing %}
+<div class="banner error">
+  <strong>Windows driver missing on the server:</strong>
+  {% for name, drv in missing %}{{ name }} (linked to "{{ drv }}"){{ ", " if not loop.last }}{% endfor %}.
+  PCs cannot get this driver and use Windows' basic driver instead.
+  Fix: <code>printsrv-setup.exe</code> → tab <em>Printer drivers (admin)</em> → choose the printer → <em>Upload and link</em>.
+</div>
+{% endif %}
+{% if basic %}
+<div class="banner warn">
+  <strong>{{ basic|length }} printer{{ "s" if basic|length > 1 }} without a vendor driver for Windows:</strong>
+  {{ basic|join(", ") }}. PCs print with Windows' basic driver (paper, duplex, colour only) — no vendor
+  printing preferences such as finishing or department codes.
+  To give every PC the vendor driver: <code>printsrv-setup.exe</code> (from <a href="{{ url_for('pc_setup') }}">PC setup</a>)
+  → tab <em>Printer drivers (admin)</em> → <em>Upload and link</em>, then on the PCs <em>Check drivers again</em>.
+  Same settings on every PC: <a href="https://github.com/mimnets/open-source-print-server/blob/main/docs/printing-defaults.md">printing defaults guide</a>.
+</div>
+{% endif %}
 <table>
   <thead><tr><th>Queue</th><th>Network</th><th>Alerts (from the printer)</th><th>Supplies</th>
     <th>Queue state</th><th class="num">Jobs waiting</th><th class="num">Page counter</th><th></th></tr></thead>

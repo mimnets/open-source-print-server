@@ -259,7 +259,28 @@ def printers():
             "default": name == default,
         })
     dash_names = {str(p["name"]) for p in all_printers() if p.get("dashboard")}
-    return render_template("printers.html", rows=rows, page="printers", dash_names=dash_names)
+    basic, missing = windows_driver_problems()
+    return render_template("printers.html", rows=rows, page="printers", dash_names=dash_names,
+                           basic=basic, missing=missing)
+
+
+def windows_driver_problems():
+    """Printers whose Windows PCs do not get the vendor driver (no vendor printing preferences):
+    basic = names on Windows' built-in driver; missing = (name, driver) linked to a driver that is
+    not registered on the server (PCs then fall back to the built-in driver).
+    Empty lists when the driver list cannot be read (no false alarm)."""
+    res = useradm("windrivers")
+    if not res.get("ok"):
+        return [], []
+    registered = {str(d).lower() for d in res.get("drivers", [])}
+    basic, missing = [], []
+    for p in windows_printer_list():
+        mode, drv = p["windows_mode"], p["windows_driver"]
+        if mode == "ipp" or (mode == "smb" and not drv):
+            basic.append(p["name"])
+        elif mode == "smb" and drv.lower() not in registered:
+            missing.append((p["name"], drv))
+    return basic, missing
 
 
 CUPS_ERROR_LOG = "/var/log/cups/error_log"

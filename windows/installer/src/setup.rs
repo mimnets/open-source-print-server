@@ -619,6 +619,60 @@ fn set_policy(cfg: &Config, r: &mut Reporter) {
     }
 }
 
+/// The printsrv printers on this PC, by the name Windows shows (\\server\NAME or NAME (printsrv)).
+pub fn printsrv_printers(cfg: &Config) -> Vec<String> {
+    let hosts = cfg.hosts();
+    let mut v: Vec<String> = win::list_printers()
+        .into_iter()
+        .map(|p| p.name)
+        .filter(|n| is_printsrv(n, &hosts))
+        .collect();
+    v.sort_by_key(|n| n.to_lowercase());
+    v
+}
+
+/// Opens the printer's classic "Printing preferences" dialog (all the vendor's tabs). Some vendor
+/// drivers (e.g. Toshiba) show only "SystemSettings.ViewModel.SettingEntry" on the Windows 11
+/// Settings page; this dialog works for them. Preferences belong to the user, and this program
+/// runs as administrator (maybe with another account), so the dialog is started by a short
+/// scheduled task as the user who is signed in at the screen.
+pub fn open_preferences(printer: &str) -> Result<(), String> {
+    if printer.is_empty() || printer.contains(['"', '\'', '`', '$']) {
+        return Err("invalid printer name".into());
+    }
+    let script = format!(
+        r#"$ErrorActionPreference='Stop'
+try {{
+  $u = (Get-CimInstance Win32_ComputerSystem).UserName
+  if (-not $u) {{ $u = "$env:USERDOMAIN\$env:USERNAME" }}
+  $arg = '/c start "" rundll32.exe printui.dll,PrintUIEntry /e /n "{printer}"'
+  $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $arg
+  $p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited
+  Register-ScheduledTask -TaskName 'printsrv-preferences' -Action $a -Principal $p -Force | Out-Null
+  Start-ScheduledTask -TaskName 'printsrv-preferences'
+  for ($i = 0; $i -lt 20; $i++) {{
+    Start-Sleep -Milliseconds 500
+    if ((Get-ScheduledTask -TaskName 'printsrv-preferences').State -ne 'Running') {{ break }}
+  }}
+  'RESULT-OK'
+}} catch {{ 'RESULT-FAIL ' + $_.Exception.Message }}
+Unregister-ScheduledTask -TaskName 'printsrv-preferences' -Confirm:$false -EA SilentlyContinue"#
+    );
+    let res = win::powershell(&script, 30);
+    if res.output.contains("RESULT-OK") {
+        return Ok(());
+    }
+    // no scheduled task: open it from here (as the administrator's Windows user)
+    let msg = res.output.replace("RESULT-FAIL", " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    match std::process::Command::new("rundll32.exe")
+        .args(["printui.dll,PrintUIEntry", "/e", "/n", printer])
+        .spawn()
+    {
+        Ok(_) => Err(format!("opened as the administrator's Windows user instead ({msg})")),
+        Err(e) => Err(format!("{msg}; {e}")),
+    }
+}
+
 /// The name this printer has on this PC: \\server\NAME, or NAME (printsrv) (IPP, also the
 /// fallback when the server's driver did not work).
 fn installed_name(p: &Printer, target: &str, have: &[String]) -> Option<String> {

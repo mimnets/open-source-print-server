@@ -159,6 +159,13 @@ pub struct App {
     #[nwg_events(OnButtonClick: [App::exit])]
     close_btn: nwg::Button,
 
+    #[nwg_control(parent: tab_setup, size: (420, 30), position: (12, 682), font: Some(&data.font))]
+    prefs_printer: nwg::ComboBox<String>,
+
+    #[nwg_control(parent: tab_setup, text: "Printing preferences...", size: (230, 32), position: (442, 681), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::open_prefs])]
+    prefs_btn: nwg::Button,
+
     // ------------------------------------------------------------ tab 2: Scan folders
     #[nwg_control(parent: tabs, text: "Scan folders")]
     tab_scan: nwg::Tab,
@@ -507,6 +514,7 @@ impl App {
             self.info.set_text(&c.summary);
         }
         self.go_btn.set_enabled(true);
+        self.fill_prefs_list();
         if !c.ok {
             self.go_btn.set_text("Retry");
             self.say("The setup cannot start yet - see the lines marked ✖ and what to do.");
@@ -553,7 +561,34 @@ impl App {
         });
     }
 
+    /// Fills the list next to "Printing preferences..." with the printsrv printers on this PC.
+    fn fill_prefs_list(&self) {
+        let Some(cfg) = self.cfg() else { return };
+        let old = self.prefs_printer.selection_string();
+        let list = setup::printsrv_printers(&cfg);
+        let sel = old
+            .and_then(|o| list.iter().position(|n| *n == o))
+            .or(if list.is_empty() { None } else { Some(0) });
+        self.prefs_printer.set_collection(list);
+        self.prefs_printer.set_selection(sel);
+    }
+
+    /// "Printing preferences...": the classic dialog with all of the vendor's tabs.
+    fn open_prefs(&self) {
+        self.fill_prefs_list();
+        let Some(name) = self.prefs_printer.selection_string() else {
+            self.append(0, "   ! no printsrv printer on this PC yet - click 'Set up printers' first");
+            return;
+        };
+        self.append(0, &format!("Printing preferences of {name} ..."));
+        match setup::open_preferences(&name) {
+            Ok(()) => self.append(0, "   ✔ opened (the window can take a few seconds; it may open behind this one)"),
+            Err(e) => self.append(0, &format!("   ! {e}")),
+        }
+    }
+
     fn rechecked(&self, failures: u32) {
+        self.fill_prefs_list();
         self.state.borrow_mut().busy = false;
         self.go_btn.set_enabled(true);
         self.recheck_btn.set_enabled(true);
@@ -571,6 +606,7 @@ impl App {
             st.busy = false;
             st.done = true;
         }
+        self.fill_prefs_list();
         self.close_btn.set_enabled(true);
         self.go_btn.set_enabled(true);
         self.recheck_btn.set_enabled(true);
@@ -583,7 +619,9 @@ impl App {
             self.append(0, "     scanners > (a printer) > Printer properties > Print Test Page.");
             self.append(0, "  2. Sign out of Windows and in again: drive S: = scan folder.");
             self.append(0, "  3. Other people on this PC just sign in - printers come by themselves.");
-            self.append(0, "  4. Problems later? Run check-printers.bat or this program again.");
+            self.append(0, "  4. Printer settings (paper, duplex, finishing ...): choose the printer");
+            self.append(0, "     below and click 'Printing preferences...'.");
+            self.append(0, "  5. Problems later? Run check-printers.bat or this program again.");
         } else {
             self.say(&format!("Finished with {failures} problem(s) - see the lines marked ✖ and what to do."));
             self.append(0, "WHAT TO DO NOW");
