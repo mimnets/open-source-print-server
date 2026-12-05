@@ -648,13 +648,17 @@ try {{
   $arg = '/c start "" rundll32.exe printui.dll,PrintUIEntry /e /n "{printer}"'
   $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $arg
   $p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited
-  Register-ScheduledTask -TaskName 'printsrv-preferences' -Action $a -Principal $p -Force | Out-Null
+  # Windows' default: tasks do not start on battery (laptops)
+  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
+  Register-ScheduledTask -TaskName 'printsrv-preferences' -Action $a -Principal $p -Settings $s -Force | Out-Null
   Start-ScheduledTask -TaskName 'printsrv-preferences'
+  $ran = $false
   for ($i = 0; $i -lt 20; $i++) {{
     Start-Sleep -Milliseconds 500
-    if ((Get-ScheduledTask -TaskName 'printsrv-preferences').State -ne 'Running') {{ break }}
+    $info = Get-ScheduledTaskInfo -TaskName 'printsrv-preferences'
+    if ($info.LastTaskResult -eq 0 -and $info.LastRunTime -gt (Get-Date).AddMinutes(-2)) {{ $ran = $true; break }}
   }}
-  'RESULT-OK'
+  if ($ran) {{ 'RESULT-OK' }} else {{ 'RESULT-FAIL the task as ' + $u + ' did not run (result ' + $info.LastTaskResult + ')' }}
 }} catch {{ 'RESULT-FAIL ' + $_.Exception.Message }}
 Unregister-ScheduledTask -TaskName 'printsrv-preferences' -Confirm:$false -EA SilentlyContinue"#
     );

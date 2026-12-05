@@ -41,7 +41,9 @@ $arg = '/c net use {letter}: /delete /y >nul 2>&1 & (net use {letter}: {unc} /pe
 try {{
   $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $arg
   $p = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-  Register-ScheduledTask -TaskName 'printsrv-map-drive' -Action $a -Principal $p -Force | Out-Null
+  # Windows' default: tasks do not start on battery (laptops)
+  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
+  Register-ScheduledTask -TaskName 'printsrv-map-drive' -Action $a -Principal $p -Settings $s -Force | Out-Null
   Start-ScheduledTask -TaskName 'printsrv-map-drive'
   for ($i = 0; $i -lt 40; $i++) {{
     Start-Sleep -Milliseconds 500
