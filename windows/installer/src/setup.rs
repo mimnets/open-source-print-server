@@ -38,6 +38,8 @@ pub enum Msg {
     LoginRefused(String),
     /// Setup finished; number of problems.
     Finished(u32),
+    /// "Check drivers again" finished; number of problems.
+    Rechecked(u32),
     /// Admin tab: logged in to the dashboard; printers (name, text) and drivers on this PC.
     AdminReady(Vec<(String, String)>, Vec<String>),
     /// Admin tab: a job ended (true = success).
@@ -747,6 +749,75 @@ fn add_smb_printers(cfg: &Config, target: &str, skip: &[String], r: &mut Reporte
     failed
 }
 
+/// Which "driver from the server" printers really use their vendor driver on this PC.
+/// Returns the ones that do not (only the "(printsrv)" copy with Windows' basic driver, or missing).
+fn vendor_status(cfg: &Config, target: &str, r: &mut Reporter) -> Vec<String> {
+    r.step("Vendor drivers on this PC");
+    let list = win::list_printers();
+    let mut todo = vec![];
+    for p in cfg.smb() {
+        let unc = format!(r"\\{target}\{}", p.name).to_lowercase();
+        if let Some(x) = list.iter().find(|x| x.name.to_lowercase() == unc) {
+            r.ok(format!("{}: vendor driver \"{}\"", p.name, x.driver));
+            continue;
+        }
+        if smb_connected(target, p, 0) {
+            r.ok(format!("{}: vendor driver \"{}\" (for all users of this PC)", p.name, p.driver));
+            continue;
+        }
+        let basic = format!("{} (printsrv)", p.name).to_lowercase();
+        if list.iter().any(|x| x.name.to_lowercase() == basic) {
+            r.warn(format!("{}: Windows' basic driver only - no vendor printing preferences", p.name));
+        } else {
+            r.warn(format!("{}: not on this PC", p.name));
+        }
+        todo.push(p.name.clone());
+    }
+    for p in cfg.ipp() {
+        r.info(format!("{}: Windows' built-in driver (chosen on the dashboard)", p.name));
+    }
+    todo
+}
+
+/// "Check drivers again": every "driver from the server" printer that does not use its vendor
+/// driver on this PC gets it now (e.g. after the IT person uploaded the driver). The printers
+/// that already work are not touched. Ends with Msg::Rechecked(number of problems).
+pub fn recheck_drivers(cfg: &Config, checks: &Checks, r: &mut Reporter) {
+    let target = checks.target.as_str();
+    let todo = vendor_status(cfg, target, r);
+    if todo.is_empty() {
+        r.ok("every printer uses its vendor driver - nothing to do");
+        r.send(Msg::Rechecked(0));
+        return;
+    }
+    if !login_works(target) {
+        r.fail("the login to the server does not work on this PC - click 'Set up printers' (it asks for it)");
+        r.send(Msg::Rechecked(r.failures));
+        return;
+    }
+    let mut skip: Vec<String> = vec![];
+    if let Ok(list) = win::server_drivers_timeout(target, 20) {
+        for p in cfg.smb().filter(|p| todo.contains(&p.name)) {
+            if !p.driver.is_empty() && !list.iter().any(|d| d.eq_ignore_ascii_case(&p.driver)) {
+                r.warn(format!("{}: its driver \"{}\" is not on the server yet", p.name, p.driver));
+                r.info("   The IT person uploads it: tab 'Printer drivers (admin)' > Upload and link.");
+                skip.push(p.name.clone());
+            }
+        }
+    }
+    let mut sub = cfg.clone();
+    sub.printers.retain(|p| p.mode == "smb" && todo.contains(&p.name) && !skip.contains(&p.name));
+    if !sub.printers.is_empty() {
+        ensure_spooler_starts(r);
+        set_policy(cfg, r);
+        let failed = add_smb_printers(&sub, target, &[], r);
+        add_ipp_printers(&sub, target, &failed, r); // those still failing keep a printer that prints
+        vendor_status(cfg, target, r);
+    }
+    let failures = r.failures;
+    r.send(Msg::Rechecked(failures));
+}
+
 /// Removes the users' own printing preferences of the printsrv printers ("driver from the
 /// server" ones), so Windows uses the server's Printing Defaults again. Done for every Windows
 /// user that is logged in now (their settings are in HKEY_USERS\<SID>\Printers); users not
@@ -1140,6 +1211,8 @@ pub fn run_setup(
     if remove_direct {
         remove_direct_printers(cfg, target, &checks.direct, r);
     }
+
+    vendor_status(cfg, target, r);
 
     let _ = fs::remove_file(&flag);
     let failures = r.failures;

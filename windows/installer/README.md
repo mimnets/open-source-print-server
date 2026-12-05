@@ -24,6 +24,7 @@ name and IP and the fingerprint of the dashboard's HTTPS certificate.
    and saves it in Windows Credential Manager.
 3. **Setup.** The same steps as `setup-printers.ps1`:
    - optionally removes the old printsrv setup first (ticked automatically after an unfinished run)
+   - sets the print spooler to start with Windows (and to restart itself if it stops)
    - sets the Point and Print policy
    - removes printers that changed on the server
    - adds the printers for all users, and the IPP printers with Windows' own driver
@@ -31,7 +32,14 @@ name and IP and the fingerprint of the dashboard's HTTPS certificate.
    - removes old printers that print straight to the same copier, past the server. They are
      found by IP address, driver or model number, and each one is removed only after its printsrv
      printer works. A box in the window lets you keep them.
-4. **What to do now.** It lists the next steps, or for each problem what to do about it.
+4. **Vendor drivers on this PC.** For each "driver from the server" printer: does it use its
+   vendor driver, or only Windows' basic driver (`NAME (printsrv)`), or is it missing.
+5. **What to do now.** It lists the next steps, or for each problem what to do about it.
+
+**Check drivers again** (enabled once the checks and the login work): shows the same list and gives
+the printers that do not use their vendor driver the driver now, e.g. after the IT person uploaded
+it in tab "Printer drivers (admin)". Printers that already work are not touched; a printer that
+still fails keeps its basic-driver copy, so it prints anyway.
 
 If a printer with the driver from the server cannot be added (for example error 10, "The
 environment is incorrect"), the setup adds it with Windows' own IPP driver instead, so it still

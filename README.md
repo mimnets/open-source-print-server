@@ -166,6 +166,11 @@ and click **Yes** (administrator).
 3. Click **Set up printers** and wait for **SUCCESS**. It adds all printers for every user of the
    PC, sets the default printer and connects `S:` to the scan folder straight away (no signing out). The window then says what to do
    next (test page; sign out and in again for `S:`).
+4. At the end it lists **Vendor drivers on this PC**: for each printer, whether it uses its vendor
+   driver (the vendor's printing preferences) or still Windows' basic driver.
+5. **Check drivers again** (after the IT person uploaded a driver, or when a printer fell back to
+   the basic driver): only the printers without their vendor driver get it now; the others are
+   not touched.
 
 **Tab "Scan folders"** (any PC):
 - **Check scan folders** shows whether `S:` is connected, and for each copier folder the number of

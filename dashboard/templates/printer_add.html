@@ -100,19 +100,22 @@
   <section class="step">
     <h2>4. Windows driver</h2>
     <div class="choices">
-      <label><input type="radio" name="windows_mode" value="ipp" checked>
+      <label><input type="radio" name="windows_mode" value="ipp" {{ '' if win_driver else 'checked' }}>
         <strong>Windows built-in driver (IPP Class Driver)</strong> — nothing to upload. Works when the Mac/Linux driver above
         is not "raw". Basic settings only (paper, duplex, colour).</label>
-      <label><input type="radio" name="windows_mode" value="smb" {{ 'disabled' if not drivers }}>
-        <strong>Vendor driver</strong> (all printer features):
+      <label><input type="radio" name="windows_mode" value="smb" {{ 'disabled' if not drivers }} {{ 'checked' if win_driver }}>
+        <strong>Vendor driver</strong> (all printer features, the vendor's printing preferences on every PC):
         <select name="windows_driver">
-          {% for d in drivers %}<option>{{ d }}</option>{% else %}<option value="">no drivers on the server yet</option>{% endfor %}
-        </select></label>
+          {% for d in drivers %}<option {{ 'selected' if d == win_driver }}>{{ d }}</option>{% else %}<option value="">no drivers on the server yet</option>{% endfor %}
+        </select>
+        {% if win_driver %}<span class="hint">— matches this printer, chosen for you</span>{% endif %}</label>
       <label><input type="radio" name="windows_mode" value="none"> Not for Windows</label>
     </div>
-    <p class="hint">Vendor driver not in the list? On a Windows PC: install the printer's driver normally, then run the
+    <p class="hint">Vendor driver not in the list? Add the printer with the built-in driver now, then put its vendor driver
+      on the server with <code>printsrv-setup.exe</code> → tab <em>Printer drivers (admin)</em> (it uploads and links it;
+      <a href="{{ url_for('pc_setup') }}">PC setup</a> has the download). The older way still works: the
       <a href="{{ url_for('download_driver_upload') }}">driver upload tool</a> (needs a print-admin account),
-      then click <em>Register uploaded drivers</em> below and reload this page.</p>
+      then <em>Register uploaded drivers</em> below and reload this page.</p>
   </section>
 
   <section class="step">

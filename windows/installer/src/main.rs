@@ -147,6 +147,10 @@ pub struct App {
     #[nwg_events(OnButtonClick: [App::go])]
     go_btn: nwg::Button,
 
+    #[nwg_control(parent: tab_setup, text: "Check drivers again", size: (200, 40), position: (222, 630), font: Some(&data.font), enabled: false)]
+    #[nwg_events(OnButtonClick: [App::recheck])]
+    recheck_btn: nwg::Button,
+
     #[nwg_control(parent: tab_setup, text: "Setup guides (web)", size: (190, 40), position: (500, 630), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::open_guides])]
     guides_btn: nwg::Button,
@@ -478,6 +482,7 @@ impl App {
         self.reset_chk.set_enabled(false);
         self.direct_chk.set_enabled(false);
         self.go_btn.set_enabled(false);
+        self.recheck_btn.set_enabled(false);
         self.close_btn.set_enabled(false);
         self.say("Setting up - this takes 1 to 3 minutes. Please do not close this window.");
         self.append(0, "");
@@ -508,6 +513,7 @@ impl App {
             return;
         }
         self.go_btn.set_text("Set up printers");
+        self.recheck_btn.set_enabled(c.login_ok);
         self.direct_chk.set_visible(!c.direct.is_empty());
         if c.unfinished {
             self.clean.set_check_state(nwg::CheckBoxState::Checked);
@@ -523,6 +529,42 @@ impl App {
         }
     }
 
+    /// "Check drivers again": printers still on Windows' basic driver get their vendor driver.
+    fn recheck(&self) {
+        let (ok, login_ok, done) = {
+            let st = self.state.borrow();
+            (st.checks.ok, st.checks.login_ok, st.done)
+        };
+        if !ok || !(login_ok || done) {
+            self.append(0, "   ! first the checks and the login: click 'Set up printers'");
+            return;
+        }
+        let Some(cfg) = self.cfg() else { return };
+        let checks = self.state.borrow().checks.clone();
+        let Some((tx, notice)) = self.new_job() else { return };
+        self.go_btn.set_enabled(false);
+        self.recheck_btn.set_enabled(false);
+        self.close_btn.set_enabled(false);
+        self.say("Checking the printer drivers on this PC ...");
+        self.append(0, "");
+        std::thread::spawn(move || {
+            let mut r = Reporter::new(tx, notice, setup::open_log());
+            setup::recheck_drivers(&cfg, &checks, &mut r);
+        });
+    }
+
+    fn rechecked(&self, failures: u32) {
+        self.state.borrow_mut().busy = false;
+        self.go_btn.set_enabled(true);
+        self.recheck_btn.set_enabled(true);
+        self.close_btn.set_enabled(true);
+        if failures == 0 {
+            self.say("Drivers checked - see the list above.");
+        } else {
+            self.say(&format!("Drivers checked with {failures} problem(s) - see the lines marked ✖."));
+        }
+    }
+
     fn finished(&self, failures: u32) {
         {
             let mut st = self.state.borrow_mut();
@@ -531,6 +573,7 @@ impl App {
         }
         self.close_btn.set_enabled(true);
         self.go_btn.set_enabled(true);
+        self.recheck_btn.set_enabled(true);
         self.go_btn.set_text("Done");
         self.append(0, "");
         if failures == 0 {
@@ -793,6 +836,7 @@ impl App {
                     self.user.set_focus();
                 }
                 Msg::Finished(failures) => self.finished(failures),
+                Msg::Rechecked(failures) => self.rechecked(failures),
                 Msg::AdminReady(p, d) => self.admin_ready(p, d),
                 Msg::AdminDone(ok) => self.admin_done(ok),
                 Msg::ScanDone(f) => self.scan_done(f),

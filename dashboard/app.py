@@ -697,8 +697,29 @@ def printer_add_form():
     models = useradm("models", timeout=90, query=query).get("models", []) if query else []
     drivers = useradm("windrivers").get("drivers", []) if probe else []
     suggested = re.sub(r"[^A-Za-z0-9]+", "-", model_query(probe["model"]) if probe else "").strip("-").upper()
+    win_driver = matching_windows_driver(probe["model"] if probe else "", drivers)
     return render_template("printer_add.html", page="printers", ip=ip, found=found, probe=probe,
-                           query=query, models=models, drivers=drivers, suggested=suggested[:40])
+                           query=query, models=models, drivers=drivers, suggested=suggested[:40],
+                           win_driver=win_driver)
+
+
+def matching_windows_driver(model, drivers):
+    """The registered Windows vendor driver for this printer model, or "" (then Windows' built-in
+    driver is the default). Needs the model number to match, e.g. "2014D" or "L805", not only
+    the brand, so a Ricoh never gets another Ricoh's driver by default."""
+    words = [w for w in re.split(r"[^a-z0-9]+", model.lower()) if len(w) >= 3]
+    numbered = [w for w in words if any(c.isdigit() for c in w)]
+    if not numbered:
+        return ""
+    best, score = "", 0
+    for d in drivers:
+        dl = d.lower()
+        if not any(w in dl for w in numbered):
+            continue
+        s = sum(10 for w in words if w in dl) + (2 if "pcl6" in dl or "pcl 6" in dl else 0)
+        if s > score:
+            best, score = d, s
+    return best
 
 
 @app.route("/printers/add", methods=["POST"])
