@@ -567,6 +567,22 @@ fn clean_old_setup(cfg: &Config, r: &mut Reporter) {
     r.ok("old printsrv setup removed - setting up fresh");
 }
 
+/// The print spooler must start with Windows: when it is set to "Manual" (some "speed-up"
+/// tools do that) every printer shows "Not connected" after a restart. Also makes Windows
+/// restart it by itself if it ever stops.
+fn ensure_spooler_starts(r: &mut Reporter) {
+    r.step("Print spooler starts with Windows");
+    let res = win::run("sc.exe", &["config", "spooler", "start=", "auto"], 30);
+    let _ = win::run("sc.exe", &["failure", "spooler", "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/30000"], 30);
+    if res.code == Some(0) {
+        r.ok("print spooler: starts automatically, restarts by itself if it stops");
+    } else {
+        r.warn(format!("could not set the print spooler to start automatically: {}", res.output.trim()));
+        r.info("   Printers may show 'Not connected' after a restart: services.msc > Print Spooler >");
+        r.info("   Startup type: Automatic.");
+    }
+}
+
 fn set_policy(cfg: &Config, r: &mut Reporter) {
     r.step(format!("Point and Print policy (drivers only from {})", cfg.server));
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -1107,6 +1123,7 @@ pub fn run_setup(
     if clean {
         clean_old_setup(cfg, r);
     }
+    ensure_spooler_starts(r);
     set_policy(cfg, r);
     remove_stale(cfg, r);
     restart_spooler(r, false);

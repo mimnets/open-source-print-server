@@ -358,6 +358,12 @@ New-Item -Path $rpc -Force | Out-Null
 New-ItemProperty -Path $rpc -Name RpcUseNamedPipeProtocol -Value 1 -PropertyType DWord -Force | Out-Null
 Say-OK "RpcUseNamedPipeProtocol=1 (needed for Samba on Windows 11)"
 
+# --- Spooler: starts with Windows, restarts itself if it stops -----------------
+# ("Manual" = every printer shows "Not connected" after a restart)
+Set-Service -Name Spooler -StartupType Automatic
+& sc.exe failure spooler reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
+Say-OK "print spooler starts automatically"
+
 # --- Spooler restart so the policy is active ---------------------------------
 Restart-Service -Name Spooler -Force
 Start-Sleep -Seconds 2
