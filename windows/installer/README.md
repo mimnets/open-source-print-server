@@ -64,15 +64,26 @@ starts it again and retries. Other broken printers are only reported. The detail
 
 ## Tab "Printer drivers (admin)" (once per printer)
 
-1. Dashboard login.
-2. Choose the printer.
+1. Dashboard login. The tab then shows a status line per printer: vendor driver linked (PCs get
+   its printing preferences), Windows' basic driver only, or linked to a driver that is missing on
+   the server. For each printer still to do it names the matching driver installed on this PC.
+2. Choose the printer (the matching driver is selected for you).
 3. Choose the driver: one installed on this PC, or **Install from .inf** (the vendor's driver
    folder; it installs the model with `pnputil` and `Add-PrinterDriver`).
-4. Print-admin login (only needed when the server does not have the driver yet).
+4. Print-admin login: needed to upload a driver the server does not have yet, and for
+   **also set A4 as the default paper** (on by default; PCs get A4 when they add the printer).
 5. **Upload and link.** It copies the files and manifest to `\\server\print$`, then registers the
-   driver (`/api/drivers/register`) and links it to the printer
-   (`/api/printers/<name>/windows`). After that, every PC gets the driver with "Set up this PC".
+   driver (`/api/drivers/register`), links it to the printer (`/api/printers/<name>/windows`)
+   and sets A4. After that, every PC gets the driver with "Set up this PC".
    **Use Windows' own IPP driver** switches a printer back to the built-in driver.
+   Do this for each printer the status list shows as "basic driver only".
+6. **Printing defaults...** opens the vendor's properties of the printer *on the server*, with the
+   print-admin login. Tab **Advanced > Printing Defaults...** (not "Printing Preferences", which
+   is only your own user): paper, duplex, colour, finishing, department/user code ... Every PC
+   that adds the printer afterwards starts with these settings. Needs the vendor driver installed
+   on this PC. Users can still change their own preferences; to bring a PC back to the server's
+   defaults, run "Set up this PC" with **Reset printing preferences (server defaults)** ticked
+   (removes the saved preferences of the printsrv printers for every user logged in on that PC).
 
 `printsrv-setup.exe --admin` opens this tab directly.
 

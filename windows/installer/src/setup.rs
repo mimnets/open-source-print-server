@@ -731,6 +731,47 @@ fn add_smb_printers(cfg: &Config, target: &str, skip: &[String], r: &mut Reporte
     failed
 }
 
+/// Removes the users' own printing preferences of the printsrv printers ("driver from the
+/// server" ones), so Windows uses the server's Printing Defaults again. Done for every Windows
+/// user that is logged in now (their settings are in HKEY_USERS\<SID>\Printers); users not
+/// logged in keep theirs until the setup runs while they are logged in.
+fn reset_preferences(cfg: &Config, r: &mut Reporter) {
+    r.step("Resetting printing preferences to the server's defaults");
+    let mut hosts: Vec<String> = vec![cfg.server.to_lowercase()];
+    if !cfg.ip.is_empty() {
+        hosts.push(cfg.ip.to_lowercase());
+    }
+    let names: Vec<String> = cfg
+        .smb()
+        .flat_map(|p| hosts.iter().map(move |h| format!(r"\\{h}\{}", p.name.to_lowercase())))
+        .collect();
+    let users = RegKey::predef(HKEY_USERS);
+    let mut removed = 0;
+    let sids: Vec<String> =
+        users.enum_keys().flatten().filter(|k| k.starts_with("S-1-5-21-") && !k.ends_with("_Classes")).collect();
+    for sid in sids {
+        for sub in ["DevModePerUser", "DevModes2"] {
+            let Ok(key) = users.open_subkey_with_flags(format!(r"{sid}\Printers\{sub}"), KEY_READ | KEY_SET_VALUE)
+            else {
+                continue;
+            };
+            let values: Vec<String> = key.enum_values().flatten().map(|(n, _)| n).collect();
+            for v in values {
+                if names.contains(&v.to_lowercase()) && key.delete_value(&v).is_ok() {
+                    removed += 1;
+                    r.log_only(&format!(r"removed {sid}\Printers\{sub}\{v}"));
+                }
+            }
+        }
+    }
+    if removed == 0 {
+        r.ok("nothing to reset - the printers already use the server's defaults");
+    } else {
+        r.ok(format!("{removed} saved setting(s) removed - the printers use the server's Printing Defaults"));
+        r.info("   Programs that are open keep the old settings until they are closed.");
+    }
+}
+
 /// True when \\target\QUEUE is on this PC: in the printer list, or as a machine-wide
 /// connection (printui /ga) whose vendor driver is installed. Waits up to `secs` seconds.
 fn smb_connected(target: &str, p: &Printer, secs: u64) -> bool {
@@ -1018,7 +1059,15 @@ fn active_setup(id: &str, title: &str, stub: &str) -> std::io::Result<()> {
 }
 
 /// The whole setup. `login` = typed in the window (None: this Windows user's login works).
-pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: bool, remove_direct: bool, r: &mut Reporter) {
+pub fn run_setup(
+    cfg: &Config,
+    checks: &Checks,
+    login: Option<Login>,
+    clean: bool,
+    remove_direct: bool,
+    reset_prefs: bool,
+    r: &mut Reporter,
+) {
     let target = checks.target.as_str();
     let flag = Path::new(LOG_DIR).join("setup-unfinished.flag");
     let _ = fs::create_dir_all(LOG_DIR);
@@ -1065,6 +1114,9 @@ pub fn run_setup(cfg: &Config, checks: &Checks, login: Option<Login>, clean: boo
         repair_spooler(r);
     }
     let fallback = add_smb_printers(cfg, target, &skip, r);
+    if reset_prefs {
+        reset_preferences(cfg, r);
+    }
     add_ipp_printers(cfg, target, &fallback, r);
     set_default(cfg, target, r);
     set_scan_drive(cfg, target, r);

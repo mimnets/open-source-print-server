@@ -176,6 +176,15 @@ pub fn install_from_inf(inf: &Path, model: &str) -> Result<(), String> {
 
 /// Best matching model for a printer name like "TOSHIBA-STUDIO2329A" (most shared words/digits).
 pub fn best_match(printer: &str, models: &[String]) -> usize {
+    match_scored(printer, models).map(|(i, _)| i).unwrap_or(0)
+}
+
+/// The model that shares at least one word (brand or model number) with the printer name.
+pub fn matching(printer: &str, models: &[String]) -> Option<usize> {
+    match_scored(printer, models).filter(|(_, s)| *s >= 10).map(|(i, _)| i)
+}
+
+fn match_scored(printer: &str, models: &[String]) -> Option<(usize, usize)> {
     let words: Vec<String> = printer
         .to_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -190,7 +199,7 @@ pub fn best_match(printer: &str, models: &[String]) -> usize {
         }
         s
     };
-    models.iter().enumerate().max_by_key(|(_, m)| score(m)).map(|(i, _)| i).unwrap_or(0)
+    models.iter().enumerate().map(|(i, m)| (i, score(m))).max_by_key(|&(_, s)| s)
 }
 
 // ---------------------------------------------------------------- upload to \\server\print$
@@ -293,5 +302,17 @@ mod tests {
         assert_eq!(m, vec!["TOSHIBA e-STUDIO2829ASeries PCL6".to_string(), "TOSHIBA e-STUDIO5528A PS3".to_string()]);
         assert_eq!(super::best_match("RICOH-2014D", &m), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matching_needs_a_shared_word() {
+        let local: Vec<String> = ["TOSHIBA e-STUDIO2829ASeries PCL6", "RICOH MP 2014D DDST", "EPSON L805 Series"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(super::matching("RICOH-2014D", &local), Some(1));
+        assert_eq!(super::matching("EPSON-L805", &local), Some(2));
+        assert_eq!(super::matching("TOSHIBA-STUDIO2329A", &local), Some(0));
+        assert_eq!(super::matching("HP-M402", &local), None);
     }
 }

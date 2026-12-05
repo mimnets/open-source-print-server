@@ -69,6 +69,10 @@ In Print Management, open **Properties** of each printsrv printer, set the defau
 for Ricoh/Toshiba, grayscale…) under **Advanced → Printing Defaults**, and click **OK**. Samba stores these
 settings and every PC gets them.
 
+Easier, with the vendor's own settings window: `printsrv-setup.exe` → tab **Printer drivers
+(admin)** → **Printing defaults…**. Step by step, and how to bring PCs that already have the
+printer to the new defaults: [printing-defaults.md](printing-defaults.md).
+
 ## 6. Test
 
 On a test PC: `windows\setup-printers.bat` (as Administrator) → print a test page to each printer.

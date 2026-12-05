@@ -114,6 +114,9 @@ From now on almost everything is done on the dashboard.
      driver from the vendor's `.inf` folder if needed, uploads it, registers it and links it to the
      printer. It must be a **Type 3 / "PCL" or "PS"** driver, not "V4". (The older way, the
      **driver upload tool** on the Add printer page and then **Register uploaded drivers**, still works.)
+     Details and manual steps: [docs/windows-drivers.md](docs/windows-drivers.md).
+   - **Same settings on every PC** (A4, duplex, colour, department code …): set the printer's
+     **Printing Defaults** once on the server — see [docs/printing-defaults.md](docs/printing-defaults.md).
 4. **Count pages** uses the printer's SNMP counter. Some printers have a "printer only" counter
    that excludes copies — put its OID in *Counter OID* if you know it.
 
@@ -172,11 +175,18 @@ and click **Yes** (administrator).
 - **Open S:** and **Open this folder** open the folders in File Explorer.
 
 **Tab "Printer drivers (admin)"** (the IT person, once per printer that needs its vendor driver):
-1. Dashboard login.
-2. Choose the printer.
+1. Dashboard login. A status line per printer shows which ones still use Windows' basic driver
+   (no vendor printing preferences) and which matching driver this PC has.
+2. Choose the printer (the matching driver is selected for you).
 3. Choose the driver: one installed on this PC, or **Install from .inf …**.
-4. Print-admin login.
+4. Print-admin login. Keep **also set A4 as the default paper** ticked to make A4 the default.
 5. **Upload and link.** After that, every PC gets that driver.
+6. **Printing defaults…** opens the printer's vendor settings on the server: under
+   **Advanced → Printing Defaults** set what every PC should get (duplex, colour, department
+   code …). Guide: [docs/printing-defaults.md](docs/printing-defaults.md).
+
+To bring PCs that already have the printers to the server's defaults, run **Set up this PC** with
+**Reset printing preferences (server defaults)** ticked.
 
 Good to know:
 - **Old printers that print straight to a copier** (past the server, pages not counted) are listed
@@ -237,6 +247,7 @@ drivers, dashboard config, usage logs). Copy it off the server regularly. Restor
 | Installer: "The specified printer already exists" for an IPP printer | Windows' IPP setup refuses some printers; the setup then uses Windows' PostScript driver (`Microsoft PS Class Driver` + port `http://SERVER-IP:631/printers/NAME`) by itself. By hand: dashboard → PC setup → "Add a printer by hand" |
 | Installer: a "driver from the server" printer fails (error 10 or 87) | the setup adds it with Windows' own driver instead (it prints and is counted); upload the vendor driver again (tab *Printer drivers (admin)*) to try again |
 | Add a printer by hand | dashboard → **PC setup → "Add a printer by hand"**, PowerShell as administrator: A) `Add-Printer -Name "NAME (printsrv)" -IppURL "http://SERVER-IP:631/printers/NAME"`; B) `Add-PrinterDriver -Name "Microsoft PS Class Driver"`, then `Add-Printer -Name "NAME (printsrv)" -DriverName "Microsoft PS Class Driver" -PortName "http://SERVER-IP:631/printers/NAME"`; C) Add a printer → shared printer by name `\\printsrv\NAME` (vendor driver) |
+| Printing preferences differ between PCs / no vendor tabs | the printer still uses Windows' basic driver (upload its vendor driver), or users changed their own preferences: set the server's **Printing Defaults** and run *Set up this PC* with **Reset printing preferences** — [docs/printing-defaults.md](docs/printing-defaults.md) |
 | Blank pages | paper size: the default is A4 on the server — check the printer's trays |
 | A queue shows "stopped" | fix the printer (paper, jam), then `sudo cupsenable QUEUE` |
 | Dashboard keeps asking to log in | clear the browser's cookies for the server |

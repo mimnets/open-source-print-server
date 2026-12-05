@@ -137,8 +137,11 @@ pub struct App {
         size: (810, 26), position: (12, 562), font: Some(&data.font), background_color: Some([255, 255, 255]), check_state: nwg::CheckBoxState::Checked)]
     direct_chk: nwg::CheckBox,
 
-    #[nwg_control(parent: tab_setup, text: "Remove the old printsrv setup on this PC first (clean install)", size: (810, 26), position: (12, 592), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    #[nwg_control(parent: tab_setup, text: "Remove the old printsrv setup on this PC first (clean install)", size: (440, 26), position: (12, 592), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     clean: nwg::CheckBox,
+
+    #[nwg_control(parent: tab_setup, text: "Reset printing preferences (server defaults)", size: (362, 26), position: (460, 592), font: Some(&data.font), background_color: Some([255, 255, 255]))]
+    reset_chk: nwg::CheckBox,
 
     #[nwg_control(parent: tab_setup, text: "Set up printers", size: (200, 40), position: (12, 630), font: Some(&data.font_bold))]
     #[nwg_events(OnButtonClick: [App::go])]
@@ -230,13 +233,17 @@ pub struct App {
     pa_user: nwg::TextInput,
     #[nwg_control(parent: tab_admin, text: "", size: (150, 26), position: (345, 221), font: Some(&data.font), password: Some('●'))]
     pa_pass: nwg::TextInput,
-    #[nwg_control(parent: tab_admin, text: "only needed to upload a new driver", size: (320, 24), position: (505, 224), font: Some(&data.font), background_color: Some([255, 255, 255]))]
-    a_l4b: nwg::Label,
+    #[nwg_control(parent: tab_admin, text: "also set A4 as the default paper", size: (317, 26), position: (505, 221), font: Some(&data.font),
+        background_color: Some([255, 255, 255]), check_state: nwg::CheckBoxState::Checked)]
+    a_a4: nwg::CheckBox,
 
-    #[nwg_control(parent: tab_admin, text: "5. Upload and link", size: (240, 40), position: (12, 262), font: Some(&data.font_bold))]
+    #[nwg_control(parent: tab_admin, text: "5. Upload and link", size: (200, 40), position: (12, 262), font: Some(&data.font_bold))]
     #[nwg_events(OnButtonClick: [App::admin_go])]
     a_go_btn: nwg::Button,
-    #[nwg_control(parent: tab_admin, text: "Use Windows' own IPP driver instead", size: (300, 40), position: (265, 262), font: Some(&data.font))]
+    #[nwg_control(parent: tab_admin, text: "Printing defaults...", size: (190, 40), position: (222, 262), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::admin_defaults])]
+    a_defaults_btn: nwg::Button,
+    #[nwg_control(parent: tab_admin, text: "Use Windows' IPP driver", size: (225, 40), position: (422, 262), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::admin_ipp])]
     a_ipp_btn: nwg::Button,
     #[nwg_control(parent: tab_admin, text: "Guides (web)", size: (165, 40), position: (657, 262), font: Some(&data.font))]
@@ -393,8 +400,10 @@ impl App {
         self.a_inf_btn.set_enabled(on);
         self.pa_user.set_enabled(on);
         self.pa_pass.set_enabled(on);
+        self.a_a4.set_enabled(on);
         self.a_go_btn.set_enabled(on);
         self.a_ipp_btn.set_enabled(on);
+        self.a_defaults_btn.set_enabled(on);
     }
 
     // ---------------------------------------------------------------- tab 1
@@ -459,12 +468,14 @@ impl App {
             Some(Login { user, pass, create })
         };
         let clean = self.clean.check_state() == nwg::CheckBoxState::Checked;
+        let reset_prefs = self.reset_chk.check_state() == nwg::CheckBoxState::Checked;
         let remove_direct = self.direct_chk.visible() && self.direct_chk.check_state() == nwg::CheckBoxState::Checked;
         let Some(cfg) = self.cfg() else { return };
         let checks = self.state.borrow().checks.clone();
         let Some((tx, notice)) = self.new_job() else { return };
         self.set_login_enabled(false);
         self.clean.set_enabled(false);
+        self.reset_chk.set_enabled(false);
         self.direct_chk.set_enabled(false);
         self.go_btn.set_enabled(false);
         self.close_btn.set_enabled(false);
@@ -472,7 +483,7 @@ impl App {
         self.append(0, "");
         std::thread::spawn(move || {
             let mut r = Reporter::new(tx, notice, setup::open_log());
-            setup::run_setup(&cfg, &checks, login, clean, remove_direct, &mut r);
+            setup::run_setup(&cfg, &checks, login, clean, remove_direct, reset_prefs, &mut r);
         });
     }
 
@@ -666,6 +677,7 @@ impl App {
         let Some(cfg) = self.cfg() else { return };
         let target = self.target();
         let (u, p) = (self.pa_user.text().trim().to_string(), self.pa_pass.text());
+        let a4 = self.a_a4.check_state() == nwg::CheckBoxState::Checked;
         let shared = self.state.borrow().api.clone();
         let Some((tx, notice)) = self.new_job() else { return };
         self.set_admin_enabled(false);
@@ -673,7 +685,28 @@ impl App {
         std::thread::spawn(move || {
             let mut r = Reporter::new(tx, notice, setup::open_admin_log());
             r.pane = 1;
-            admin::upload_and_link(&cfg, &target, &printer, choice, &u, &p, &shared, &mut r);
+            admin::upload_and_link(&cfg, &target, &printer, choice, &u, &p, a4, &shared, &mut r);
+        });
+    }
+
+    /// Opens the vendor's settings of the chosen printer on the server (Printing Defaults).
+    fn admin_defaults(&self) {
+        let Some(pi) = self.a_printer.selection() else {
+            self.append(1, "   ! choose the printer (step 2)");
+            return;
+        };
+        let Some(printer) = self.state.borrow().printers.get(pi).map(|p| p.0.clone()) else { return };
+        let Some(cfg) = self.cfg() else { return };
+        let target = self.target();
+        let (u, p) = (self.pa_user.text().trim().to_string(), self.pa_pass.text());
+        let shared = self.state.borrow().api.clone();
+        let Some((tx, notice)) = self.new_job() else { return };
+        self.set_admin_enabled(false);
+        self.append(1, "");
+        std::thread::spawn(move || {
+            let mut r = Reporter::new(tx, notice, setup::open_admin_log());
+            r.pane = 1;
+            admin::printing_defaults(&cfg, &target, &printer, &u, &p, &shared, &mut r);
         });
     }
 
@@ -751,6 +784,7 @@ impl App {
                     }
                     self.show_login(true);
                     self.clean.set_enabled(true);
+                    self.reset_chk.set_enabled(true);
                     self.go_btn.set_enabled(true);
                     self.close_btn.set_enabled(true);
                     self.pass.set_text("");
