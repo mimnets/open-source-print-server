@@ -1221,6 +1221,7 @@ pub fn run_setup(
     if let Some(l) = &login {
         if let Some((du, dp)) = &l.create {
             if let Err(why) = crate::admin::create_print_user(cfg, target, du, dp, &l.user, &l.pass, r) {
+                r.fail(why.clone()); // stays in the log box and the log file, not only in the red line
                 let _ = fs::remove_file(&flag);
                 r.send(Msg::LoginRefused(why));
                 return;

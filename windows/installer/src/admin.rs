@@ -428,7 +428,11 @@ pub fn create_print_user(
         Ok(rep) if rep.status == 400 => {
             return Err("The server is too old for this: run  sudo /opt/printsrv/server/update.sh".into())
         }
-        Ok(_) => return Err("Wrong dashboard login (the one for the dashboard website, e.g. admin)".into()),
+        Ok(_) => {
+            return Err(format!(
+                "Wrong dashboard login '{dash_user}' - use the login of the dashboard website (usually 'admin') and its password"
+            ))
+        }
         Err(e) => return Err(format!("dashboard: {e}")),
     }
     let full = std::env::var("USERNAME").unwrap_or_default();

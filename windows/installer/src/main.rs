@@ -385,10 +385,12 @@ impl App {
         self.d_user.set_visible(on);
         self.d_pass.set_visible(on);
         if on {
+            self.l_user.set_text("New username:");
             self.l_pass.set_text("New password:");
             self.say("Type the new user's name and password, and the dashboard password, then click \"Set up printers\".");
             if self.user.text().trim().is_empty() { self.user.set_focus() } else { self.d_pass.set_focus() }
         } else {
+            self.l_user.set_text("printsrv username:");
             self.l_pass.set_text("Password:");
         }
     }
@@ -455,7 +457,11 @@ impl App {
             let user = self.user.text().trim().to_lowercase();
             let pass = self.pass.text();
             if user.is_empty() || pass.is_empty() {
-                self.say("Please type the printsrv username and password first.");
+                if self.creating() {
+                    self.say("Type a name for the NEW printsrv user (e.g. rahim) and its new password -                         then the dashboard login (admin) and its password.");
+                } else {
+                    self.say("Please type the printsrv username and password first.");
+                }
                 self.user.set_focus();
                 return;
             }
