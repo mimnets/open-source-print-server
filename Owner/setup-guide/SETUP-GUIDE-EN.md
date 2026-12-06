@@ -115,6 +115,14 @@ Other PCs: the same ZIP (e.g. on a USB stick), steps 3–5. The installer gets t
 list from the server.
 Without the .exe: right-click `setup-printers.bat` → **Run as administrator** (text window).
 
+**Mac:**
+1. In Safari open **https://printsrv.local:8631/pc-setup** (a Mac needs the `.local` name;
+   or https://SERVER-IP:8631/pc-setup). Safari warns about the certificate → **Show Details** →
+   **visit this website**.
+2. Click **Download Mac setup**.
+3. In **Terminal**: `sudo bash ~/Downloads/setup-mac.sh` (asks for the Mac password) → **SUCCESS**.
+4. Print a test page to each printer from **System Settings → Printers & Scanners**.
+
 ### 2.3 Check
 - Run `check-printers.bat` (no admin) → should say **ALL OK**.
 - Print a test page from Notepad.

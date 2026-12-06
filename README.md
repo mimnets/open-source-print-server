@@ -153,7 +153,8 @@ The dashboard **Setup** page shows the last scan received per folder.
 
 ## 9. PCs and Macs
 
-On each PC open **https://printsrv:8631/pc-setup** (no login needed).
+On each PC open **https://printsrv:8631/pc-setup** (no login needed). On a Mac use
+**https://printsrv.local:8631/pc-setup**: Macs do not find the plain `printsrv` name.
 
 ### Windows: `printsrv-setup.exe`
 
@@ -209,7 +210,8 @@ Good to know:
 
 ### Mac
 
-Download the Mac script, then in Terminal: `sudo bash ~/Downloads/setup-mac.sh`. No printsrv
+In Safari open **https://printsrv.local:8631/pc-setup** (or `https://SERVER-IP:8631/pc-setup`),
+download the Mac script, then in Terminal: `sudo bash ~/Downloads/setup-mac.sh`. No printsrv
 login is needed. Printers that only have a Windows driver on the server need the vendor's Mac
 driver installed first; the script says so.
 

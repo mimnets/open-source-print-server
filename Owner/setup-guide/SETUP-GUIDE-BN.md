@@ -114,6 +114,14 @@ ping printsrv
 অন্য PC-তে: একই ZIP (যেমন USB-তে), ধাপ ৩–৫। ইনস্টলার সার্ভার থেকে প্রিন্টারের বর্তমান তালিকা নেয়।
 .exe ছাড়া: `setup-printers.bat`-এ right-click → **Run as administrator** (টেক্সট উইন্ডো)।
 
+**Mac:**
+1. Safari-তে খুলুন **https://printsrv.local:8631/pc-setup** (Mac-এ `.local` নাম লাগে;
+   অথবা https://SERVER-IP:8631/pc-setup)। সার্টিফিকেটের সতর্কবার্তা এলে → **Show Details** →
+   **visit this website**।
+2. **Download Mac setup** ক্লিক করুন।
+3. **Terminal**-এ: `sudo bash ~/Downloads/setup-mac.sh` (Mac-এর পাসওয়ার্ড চাইবে) → **SUCCESS**।
+4. **System Settings → Printers & Scanners** থেকে প্রতিটা প্রিন্টারে টেস্ট পেজ প্রিন্ট করুন।
+
 ### ২.৩ যাচাই
 - `check-printers.bat` চালান (admin লাগবে না) → **ALL OK** দেখাবে।
 - Notepad থেকে একটা টেস্ট পেজ প্রিন্ট করুন।

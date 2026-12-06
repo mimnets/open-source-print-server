@@ -44,7 +44,8 @@ fi
 ok "server: $HOST"
 
 # --- printers with a driver on the server ---------------------------------------
-for q in "${QUEUES[@]}"; do
+# ${arr[@]+...}: macOS bash 3.2 with set -u treats an empty array as unbound
+for q in ${QUEUES[@]+"${QUEUES[@]}"}; do
   uri="ipp://$HOST:631/printers/$q"
   lpadmin -x "$q" 2>/dev/null
   if lpadmin -p "$q" -E -v "$uri" -m everywhere -D "${q} (print server)" -o printer-is-shared=false 2>/dev/null; then
@@ -57,7 +58,7 @@ for q in "${QUEUES[@]}"; do
 done
 
 # --- Windows-only printers: need the vendor's Mac driver ---------------------------
-for entry in "${VENDOR_QUEUES[@]}"; do
+for entry in ${VENDOR_QUEUES[@]+"${VENDOR_QUEUES[@]}"}; do
   q=${entry%%|*}; pattern=${entry#*|}
   uri="ipp://$HOST:631/printers/$q"
   lpadmin -x "$q" 2>/dev/null
