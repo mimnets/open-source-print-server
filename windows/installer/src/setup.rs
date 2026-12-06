@@ -629,6 +629,19 @@ pub fn printsrv_printers(cfg: &Config) -> Vec<String> {
         .map(|p| p.name)
         .filter(|n| is_printsrv(n, &hosts))
         .collect();
+    // Connections for all users (printui /ga): this program (administrator) may not list them
+    // until the next sign-in, although the person at the screen already sees and uses them.
+    if let Ok(conn) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Print\Connections") {
+        for k in conn.enum_keys().flatten() {
+            let parts: Vec<&str> = k.split(',').collect(); // ",,server,QUEUE"
+            if parts.len() >= 4 && is_printsrv(&format!(r"\\{}\", parts[2]), &hosts) {
+                let unc = format!(r"\\{}\{}", parts[2], parts[3]);
+                if !v.iter().any(|n| n.eq_ignore_ascii_case(&unc)) {
+                    v.push(unc);
+                }
+            }
+        }
+    }
     v.sort_by_key(|n| n.to_lowercase());
     v
 }
