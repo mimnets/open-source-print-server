@@ -14,6 +14,7 @@
 #![windows_subsystem = "windows"]
 
 mod admin;
+mod cleanup;
 mod direct;
 mod drivers;
 mod http;
@@ -159,16 +160,25 @@ pub struct App {
     #[nwg_events(OnButtonClick: [App::exit])]
     close_btn: nwg::Button,
 
-    #[nwg_control(parent: tab_setup, size: (420, 30), position: (12, 682), font: Some(&data.font))]
+    #[nwg_control(parent: tab_setup, size: (250, 30), position: (12, 682), font: Some(&data.font))]
     prefs_printer: nwg::ComboBox<String>,
 
-    #[nwg_control(parent: tab_setup, text: "Printing preferences...", size: (200, 32), position: (442, 681), font: Some(&data.font))]
+    #[nwg_control(parent: tab_setup, text: "Printing preferences...", size: (190, 32), position: (272, 681), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::open_prefs])]
     prefs_btn: nwg::Button,
 
-    #[nwg_control(parent: tab_setup, text: "Set as default", size: (170, 32), position: (652, 681), font: Some(&data.font))]
+    #[nwg_control(parent: tab_setup, text: "Set as default", size: (140, 32), position: (472, 681), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::make_default])]
     default_btn: nwg::Button,
+
+    #[nwg_control(parent: tab_setup, text: "Remove old printers...", size: (200, 32), position: (622, 681), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::remove_old])]
+    old_btn: nwg::Button,
+
+    // shown instead of the log while old printers are ticked; one click ticks, another unticks
+    #[nwg_control(parent: tab_setup, size: (810, 302), position: (12, 70), font: Some(&data.font),
+        flags: "MULTI_SELECT")]
+    old_list: nwg::ListBox<String>,
 
     // ------------------------------------------------------------ tab 2: Scan folders
     #[nwg_control(parent: tabs, text: "Scan folders")]
@@ -611,6 +621,95 @@ impl App {
         }
     }
 
+    /// "Remove old printers...": first click shows the printers to tick (instead of the log),
+    /// second click ("Remove ticked") asks once more and removes them, then the unused drivers.
+    fn remove_old(&self) {
+        if self.state.borrow().busy {
+            return;
+        }
+        let Some(cfg) = self.cfg() else { return };
+        if !self.old_list.visible() {
+            let list = cleanup::candidates(&cfg);
+            if list.is_empty() {
+                self.append(0, "Remove old printers: none on this PC (only printsrv's and Windows' own like PDF).");
+                if self.confirm("No old printers on this PC.\r\n\r\nRemove the printer drivers no printer uses any more?\r\n(Not Windows' own, not the ones printsrv needs.)") {
+                    self.start_cleanup(cfg, vec![]);
+                }
+                return;
+            }
+            self.old_list.set_collection(list);
+            self.log.set_visible(false);
+            self.old_list.set_visible(true);
+            self.old_btn.set_text("Remove ticked");
+            self.go_btn.set_enabled(false);
+            self.say("Click the printers to remove (click again to untick), then \"Remove ticked\". Nothing ticked = back.");
+            return;
+        }
+        let picked: Vec<String> = {
+            let all = self.old_list.collection();
+            self.old_list.multi_selection().into_iter().filter_map(|i| all.get(i).cloned()).collect()
+        };
+        self.old_list.set_visible(false);
+        self.log.set_visible(true);
+        self.old_btn.set_text("Remove old printers...");
+        self.go_btn.set_enabled(true);
+        if picked.is_empty() {
+            self.say("Nothing ticked - nothing removed.");
+            return;
+        }
+        let names = picked.iter().map(|n| format!("   {n}")).collect::<Vec<_>>().join("\r\n");
+        if !self.confirm(&format!(
+            "Remove these printers from this PC?\r\n\r\n{names}\r\n\r\nPrinter drivers no printer uses any more are removed too \
+             (not Windows' own, not the ones printsrv needs)."
+        )) {
+            self.say("Nothing removed.");
+            return;
+        }
+        self.start_cleanup(cfg, picked);
+    }
+
+    fn confirm(&self, text: &str) -> bool {
+        let p = nwg::MessageParams {
+            title: "printsrv setup",
+            content: text,
+            buttons: nwg::MessageButtons::YesNo,
+            icons: nwg::MessageIcons::Question,
+        };
+        nwg::modal_message(&self.window, &p) == nwg::MessageChoice::Yes
+    }
+
+    fn start_cleanup(&self, cfg: Config, printers: Vec<String>) {
+        let Some((tx, notice)) = self.new_job() else { return };
+        self.go_btn.set_enabled(false);
+        self.recheck_btn.set_enabled(false);
+        self.close_btn.set_enabled(false);
+        self.old_btn.set_enabled(false);
+        self.say("Removing - please wait ...");
+        self.append(0, "");
+        std::thread::spawn(move || {
+            let mut r = Reporter::new(tx, notice, setup::open_log());
+            cleanup::remove(&cfg, &printers, &mut r);
+        });
+    }
+
+    fn cleaned_up(&self, failures: u32) {
+        self.fill_prefs_list();
+        let login = {
+            let mut st = self.state.borrow_mut();
+            st.busy = false;
+            st.checks.login_ok || st.done
+        };
+        self.go_btn.set_enabled(true);
+        self.recheck_btn.set_enabled(login);
+        self.close_btn.set_enabled(true);
+        self.old_btn.set_enabled(true);
+        if failures == 0 {
+            self.say("Old printers removed - see the list above.");
+        } else {
+            self.say(&format!("Removed, with {failures} problem(s) - see the lines marked ✖."));
+        }
+    }
+
     fn rechecked(&self, failures: u32) {
         self.fill_prefs_list();
         self.state.borrow_mut().busy = false;
@@ -899,6 +998,7 @@ impl App {
                 }
                 Msg::Finished(failures) => self.finished(failures),
                 Msg::Rechecked(failures) => self.rechecked(failures),
+                Msg::CleanedUp(failures) => self.cleaned_up(failures),
                 Msg::AdminReady(p, d) => self.admin_ready(p, d),
                 Msg::AdminDone(ok) => self.admin_done(ok),
                 Msg::ScanDone(f) => self.scan_done(f),

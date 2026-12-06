@@ -10,7 +10,7 @@ use crate::setup::{is_printsrv, Config};
 use crate::win::{self, PrinterInfo};
 
 /// Not real printers, or printers that are none of our business.
-fn is_virtual(p: &PrinterInfo) -> bool {
+pub fn is_virtual(p: &PrinterInfo) -> bool {
     let n = p.name.to_lowercase();
     let port = p.port.to_lowercase();
     let drv = p.driver.to_lowercase();

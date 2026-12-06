@@ -40,6 +40,8 @@ pub enum Msg {
     Finished(u32),
     /// "Check drivers again" finished; number of problems.
     Rechecked(u32),
+    /// "Remove old printers" finished; number of problems.
+    CleanedUp(u32),
     /// Admin tab: logged in to the dashboard; printers (name, text) and drivers on this PC.
     AdminReady(Vec<(String, String)>, Vec<String>),
     /// Admin tab: a job ended (true = success).
