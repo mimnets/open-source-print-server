@@ -55,7 +55,10 @@ form.inline input[type=password] { font: inherit; padding: 4px 6px; width: 130px
 td.actions { white-space: nowrap; }
 td.actions form + form { margin-left: 8px; }
 .range label input { margin-left: 4px; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+@media (max-width: 700px) { .cards { grid-template-columns: 1fr; } }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 28px; }
+.card details summary { cursor: pointer; font-weight: 600; padding: 12px 0 8px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 4px 18px 12px; }
 .card ol { padding-left: 20px; }
 .card li { margin-bottom: 6px; }

@@ -5,9 +5,11 @@
 <h1>Set up a PC or Mac for printing</h1>
 
 <div class="cards">
-  <section class="card">
+  <section class="card wide">
     <h2>Windows</h2>
     <p><a class="btn active" href="{{ url_for('download_windows') }}">Download Windows setup (ZIP)</a></p>
+    <div class="cols">
+    <div>
     <p><strong>Before you start:</strong> the person who uses this PC needs an account on the
       <a href="{{ url_for('users') }}">Users</a> page (username + password). That is the only password the setup asks for,
       and only if their Windows login is different.</p>
@@ -20,12 +22,11 @@
       <li>Click <strong>Set up printers</strong> and wait for <strong>SUCCESS</strong>. The window then says what to do next
         (test page; sign out and in again for drive <code>S:</code>).</li>
     </ol>
-    <p><strong>IT person, a printer needs its vendor driver?</strong> On a PC with that driver (or its .inf folder):
-      <code>printsrv-setup.exe</code> → tab <strong>Printer drivers (admin)</strong>: dashboard login → printer → driver →
-      print-admin login → <em>Upload and link</em>. Then every PC gets it with "Set up this PC".</p>
     <p><small class="muted">Run it while the person who uses the PC is signed in (their saved login and default printer
       go to the Windows user that runs it). Without the .exe: right-click <code>setup-printers.bat</code> →
       Run as administrator — same steps in a text window.</small></p>
+    </div>
+    <div>
     <p><strong>Already set up? Not sure?</strong> Double-click <code>check-printers.bat</code> (no administrator needed).
       It shows <span class="badge ok">ALL OK</span> or what is missing, and can run the setup for you.
       Running the setup again is always safe: it never adds a printer twice, and if the last run did not finish
@@ -36,10 +37,32 @@
       It removes the old printsrv printers and stuck jobs on that PC, then sets everything up fresh.</p>
     <p><strong>Sign in with a Microsoft/Entra account or a PIN?</strong> The person double-clicks
       <code>save-login.bat</code> (not as administrator) and types their print username and password once.</p>
+    <p><strong>IT person, a printer needs its vendor driver?</strong> On a PC with that driver (or its .inf folder):
+      <code>printsrv-setup.exe</code> → tab <strong>Printer drivers (admin)</strong>: dashboard login → printer → driver →
+      print-admin login → <em>Upload and link</em>. Then every PC gets it with "Set up this PC".</p>
+    </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Mac</h2>
+    <p><a class="btn active" href="{{ url_for('download_mac') }}">Download Mac setup</a></p>
+    <ol>
+      <li>Open <strong>Terminal</strong>.</li>
+      <li>Type <code>sudo bash ~/Downloads/setup-mac.sh</code> and press Enter (asks for the Mac password).</li>
+      <li>Print a test page to Toshiba and Epson.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>Scans</h2>
+    <p>Scanned files: <code>\\{{ srv }}\scan</code> (drive <code>S:</code> after Windows setup),
+      one folder per copier{% if conf.get('SCAN_SUBDIRS') %}: {% for d in conf.SCAN_SUBDIRS.split() %}<code>{{ d }}</code>{{ ', ' if not loop.last }}{% endfor %}{% endif %}.</p>
   </section>
 
   <section class="card wide">
-    <h2>Add a printer by hand (if the setup cannot)</h2>
+    <details>
+    <summary>Add a printer by hand (if the setup cannot)</summary>
     {% set host = conf.get('SERVER_IP') or srv %}
     {% set first = printers[0].name if printers else 'PRINTER' %}
     <p>The setup adds each printer one of three ways and tries the next one if Windows refuses.
@@ -67,22 +90,7 @@ Add-Printer -Name "{{ first }} (printsrv)" -DriverName "Microsoft PS Class Drive
     <p><small class="muted">All three print through the server, so the pages are counted. Print a test page afterwards.
       Remove an old copy first if Windows says the name is taken (Printers &amp; scanners → printer → Remove).
       Old printers that print straight to the copier (not "(printsrv)") are not counted — remove them once the printsrv one works.</small></p>
-  </section>
-
-  <section class="card">
-    <h2>Mac</h2>
-    <p><a class="btn active" href="{{ url_for('download_mac') }}">Download Mac setup</a></p>
-    <ol>
-      <li>Open <strong>Terminal</strong>.</li>
-      <li>Type <code>sudo bash ~/Downloads/setup-mac.sh</code> and press Enter (asks for the Mac password).</li>
-      <li>Print a test page to Toshiba and Epson.</li>
-    </ol>
-  </section>
-
-  <section class="card">
-    <h2>Scans</h2>
-    <p>Scanned files: <code>\\{{ srv }}\scan</code> (drive <code>S:</code> after Windows setup),
-      one folder per copier{% if conf.get('SCAN_SUBDIRS') %}: {% for d in conf.SCAN_SUBDIRS.split() %}<code>{{ d }}</code>{{ ', ' if not loop.last }}{% endfor %}{% endif %}.</p>
+    </details>
   </section>
 </div>
 <p class="muted">Guides (server install, PCs, printer drivers, troubleshooting):
