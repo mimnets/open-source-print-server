@@ -640,41 +640,53 @@ pub fn open_preferences(printer: &str) -> Result<(), String> {
     if printer.is_empty() || printer.contains(['"', '\'', '`', '$']) {
         return Err("invalid printer name".into());
     }
+    let arg = format!(r#"/c start "" rundll32.exe printui.dll,PrintUIEntry /e /n "{printer}""#);
+    if let Err(msg) = start_as_user("printsrv-preferences", &arg) {
+        // no scheduled task: open it from here (as the administrator's Windows user)
+        return match std::process::Command::new("rundll32.exe")
+            .args(["printui.dll,PrintUIEntry", "/e", "/n", printer])
+            .spawn()
+        {
+            Ok(_) => Err(format!("opened as the administrator's Windows user instead ({msg})")),
+            Err(e) => Err(format!("{msg}; {e}")),
+        };
+    }
+    Ok(())
+}
+
+/// Runs `cmd.exe <arg>` as the signed-in (console) user without administrator rights, through a
+/// short scheduled task. This program runs as administrator, and Windows keeps an administrator's
+/// drive letters and windows apart from the user's normal ones. `arg` must not contain a '.
+pub fn start_as_user(task: &str, arg: &str) -> Result<(), String> {
+    if arg.contains('\'') || !task.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("invalid command".into());
+    }
     let script = format!(
         r#"$ErrorActionPreference='Stop'
 try {{
   $u = (Get-CimInstance Win32_ComputerSystem).UserName
   if (-not $u) {{ $u = "$env:USERDOMAIN\$env:USERNAME" }}
-  $arg = '/c start "" rundll32.exe printui.dll,PrintUIEntry /e /n "{printer}"'
-  $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $arg
+  $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '{arg}'
   $p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited
   # Windows' default: tasks do not start on battery (laptops)
   $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
-  Register-ScheduledTask -TaskName 'printsrv-preferences' -Action $a -Principal $p -Settings $s -Force | Out-Null
-  Start-ScheduledTask -TaskName 'printsrv-preferences'
+  Register-ScheduledTask -TaskName '{task}' -Action $a -Principal $p -Settings $s -Force | Out-Null
+  Start-ScheduledTask -TaskName '{task}'
   $ran = $false
   for ($i = 0; $i -lt 20; $i++) {{
     Start-Sleep -Milliseconds 500
-    $info = Get-ScheduledTaskInfo -TaskName 'printsrv-preferences'
+    $info = Get-ScheduledTaskInfo -TaskName '{task}'
     if ($info.LastTaskResult -eq 0 -and $info.LastRunTime -gt (Get-Date).AddMinutes(-2)) {{ $ran = $true; break }}
   }}
   if ($ran) {{ 'RESULT-OK' }} else {{ 'RESULT-FAIL the task as ' + $u + ' did not run (result ' + $info.LastTaskResult + ')' }}
 }} catch {{ 'RESULT-FAIL ' + $_.Exception.Message }}
-Unregister-ScheduledTask -TaskName 'printsrv-preferences' -Confirm:$false -EA SilentlyContinue"#
+Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false -EA SilentlyContinue"#
     );
     let res = win::powershell(&script, 30);
     if res.output.contains("RESULT-OK") {
         return Ok(());
     }
-    // no scheduled task: open it from here (as the administrator's Windows user)
-    let msg = res.output.replace("RESULT-FAIL", " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    match std::process::Command::new("rundll32.exe")
-        .args(["printui.dll,PrintUIEntry", "/e", "/n", printer])
-        .spawn()
-    {
-        Ok(_) => Err(format!("opened as the administrator's Windows user instead ({msg})")),
-        Err(e) => Err(format!("{msg}; {e}")),
-    }
+    Err(res.output.replace("RESULT-FAIL", " ").split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// The name this printer has on this PC: \\server\NAME, or NAME (printsrv) (IPP, also the
@@ -705,11 +717,8 @@ fn remove_direct_printers(cfg: &Config, target: &str, direct: &[(String, String)
         }
     }
     // the default printer may have been one of them
-    if let Some(p) = cfg.printers.iter().find(|p| p.default) {
-        let have: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
-        if let Some(name) = installed_name(p, target, &have) {
-            let _ = win::set_default_printer(&name);
-        }
+    if let Some((_, name)) = wanted_default(cfg, target) {
+        let _ = win::set_default_printer(&name);
     }
 }
 
@@ -1144,13 +1153,62 @@ try {{
     }
 }
 
-fn set_default(cfg: &Config, target: &str, r: &mut Reporter) {
-    let Some(p) = cfg.printers.iter().find(|p| p.default) else { return };
+/// The default printer chosen on this PC with "Set as default" (kept over the server's default).
+fn local_default_file() -> std::path::PathBuf {
+    Path::new(LOG_DIR).join("default-printer.txt")
+}
+
+fn local_default() -> Option<String> {
+    let n = fs::read_to_string(local_default_file()).ok()?.trim().to_string();
+    (!n.is_empty()).then_some(n)
+}
+
+/// The default printer this PC should have: its own choice (if that printer is still installed),
+/// else the server's default. (label for the log, Windows printer name)
+fn wanted_default(cfg: &Config, target: &str) -> Option<(String, String)> {
     let have: Vec<String> = win::list_printers().into_iter().map(|p| p.name.to_lowercase()).collect();
+    if let Some(n) = local_default().filter(|n| have.contains(&n.to_lowercase())) {
+        return Some((format!("{n} (chosen on this PC)"), n));
+    }
+    let p = cfg.printers.iter().find(|p| p.default)?;
     let name = installed_name(p, target, &have).unwrap_or_else(|| {
         if p.mode == "smb" { format!(r"\\{target}\{}", p.name) } else { format!("{} (printsrv)", p.name) }
     });
-    r.step(format!("Default printer = {}", p.name));
+    Some((p.name.clone(), name))
+}
+
+/// "Set as default": makes `name` this PC's default printer - for the signed-in user now, for the
+/// other users at their next login - and remembers it, so a new setup run keeps it.
+pub fn set_local_default(name: &str) -> Result<String, String> {
+    if name.is_empty() || name.contains(['"', '\'', '`', '$', '&', '|', '<', '>', '^']) {
+        return Err("invalid printer name".into());
+    }
+    let _ = fs::create_dir_all(LOG_DIR);
+    fs::write(local_default_file(), name).map_err(|e| format!("could not save the choice: {e}"))?;
+    // "Let Windows manage my default printer" off, then the default - as the user at the screen
+    let cmd = format!(
+        "reg add \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\" /v LegacyDefaultPrinterMode /t REG_DWORD /d 1 /f & rundll32 printui.dll,PrintUIEntry /y /n \"{name}\" /q"
+    );
+    let now = match start_as_user("printsrv-default", &format!("/c {cmd}")) {
+        Ok(()) => "default for the signed-in user".to_string(),
+        Err(why) => {
+            // as this program's own Windows user (the same person when they clicked "Yes" in UAC)
+            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+            let _ = hkcu
+                .create_subkey(r"Software\Microsoft\Windows NT\CurrentVersion\Windows")
+                .and_then(|(k, _)| k.set_value("LegacyDefaultPrinterMode", &1u32));
+            win::set_default_printer(name)
+                .map_err(|e| format!("{why}; {}", win::err_text(e)))?;
+            "default for this program's Windows user".to_string()
+        }
+    };
+    let _ = active_setup("VCL-DefaultPrinter", "VCL default printer", &format!("cmd /c {cmd}"));
+    Ok(format!("{now}; other users of this PC get it at their next login"))
+}
+
+fn set_default(cfg: &Config, target: &str, r: &mut Reporter) {
+    let Some((label, name)) = wanted_default(cfg, target) else { return };
+    r.step(format!("Default printer = {label}"));
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let _ = hkcu
         .create_subkey(r"Software\Microsoft\Windows NT\CurrentVersion\Windows")
@@ -1164,7 +1222,7 @@ fn set_default(cfg: &Config, target: &str, r: &mut Reporter) {
         "cmd /c reg add \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\" /v LegacyDefaultPrinterMode /t REG_DWORD /d 1 /f & rundll32 printui.dll,PrintUIEntry /y /n \"{name}\" /q"
     );
     if active_setup("VCL-DefaultPrinter", "VCL default printer", &stub).is_ok() {
-        r.ok(format!("other users get {} as default at their next login", p.name));
+        r.ok(format!("other users get {name} as default at their next login"));
     }
 }
 

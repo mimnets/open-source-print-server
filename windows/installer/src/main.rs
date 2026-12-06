@@ -162,9 +162,13 @@ pub struct App {
     #[nwg_control(parent: tab_setup, size: (420, 30), position: (12, 682), font: Some(&data.font))]
     prefs_printer: nwg::ComboBox<String>,
 
-    #[nwg_control(parent: tab_setup, text: "Printing preferences...", size: (230, 32), position: (442, 681), font: Some(&data.font))]
+    #[nwg_control(parent: tab_setup, text: "Printing preferences...", size: (200, 32), position: (442, 681), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::open_prefs])]
     prefs_btn: nwg::Button,
+
+    #[nwg_control(parent: tab_setup, text: "Set as default", size: (170, 32), position: (652, 681), font: Some(&data.font))]
+    #[nwg_events(OnButtonClick: [App::make_default])]
+    default_btn: nwg::Button,
 
     // ------------------------------------------------------------ tab 2: Scan folders
     #[nwg_control(parent: tabs, text: "Scan folders")]
@@ -593,6 +597,20 @@ impl App {
         }
     }
 
+    /// "Set as default": this PC's own default printer (different laptops, different defaults).
+    fn make_default(&self) {
+        self.fill_prefs_list();
+        let Some(name) = self.prefs_printer.selection_string() else {
+            self.append(0, "   ! no printsrv printer on this PC yet - click 'Set up printers' first");
+            return;
+        };
+        self.append(0, &format!("Default printer of this PC = {name} ..."));
+        match setup::set_local_default(&name) {
+            Ok(msg) => self.append(0, &format!("   ✔ {msg}")),
+            Err(e) => self.append(0, &format!("   ✖ {e}")),
+        }
+    }
+
     fn rechecked(&self, failures: u32) {
         self.fill_prefs_list();
         self.state.borrow_mut().busy = false;
@@ -928,7 +946,9 @@ impl App {
         let d = if d.is_empty() { "S".to_string() } else { d };
         // S: if it is connected for this user, else the share itself
         if scan::remembered(&d).is_some_and(|p| p.to_lowercase().ends_with(r"\scan")) {
-            scan::open(&format!(r"{d}:\"));
+            let unc = format!(r"\\{}\scan", self.target());
+            // the scheduled task takes a few seconds: not on the window's thread
+            std::thread::spawn(move || scan::open_drive(&d, &unc));
         } else {
             scan::open(&format!(r"\\{}\scan", self.target()));
         }

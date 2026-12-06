@@ -194,6 +194,15 @@ pub fn open(path: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
 }
 
+/// Opens drive `letter`: in File Explorer as the signed-in user, because this program (administrator)
+/// does not see the user's drive letters - Explorer would open Documents. Falls back to `unc`.
+pub fn open_drive(letter: &str, unc: &str) {
+    let arg = format!(r#"/c start "" explorer.exe {letter}:\"#);
+    if crate::setup::start_as_user("printsrv-open-drive", &arg).is_err() {
+        open(unc);
+    }
+}
+
 /// Worker for the "Connect drive S: now" button.
 pub fn connect(cfg: &Config, target: &str, r: &mut Reporter) {
     let d = if cfg.scan_drive.is_empty() { "S" } else { cfg.scan_drive.as_str() };
