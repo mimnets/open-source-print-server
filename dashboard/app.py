@@ -48,6 +48,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Strict",
     SESSION_COOKIE_SECURE=_cfg.getboolean("dashboard", "https", fallback=True),
     PERMANENT_SESSION_LIFETIME=dt.timedelta(hours=8),
+    MAX_CONTENT_LENGTH=64 * 1024 * 1024,   # Linux driver upload (Printers > Edit)
 )
 
 JOB_STATES = {3: "pending", 4: "held", 5: "printing", 6: "stopped",
@@ -489,6 +490,51 @@ def _port_open(ip, port, timeout=0.6):
         return False
 
 
+# Generic Mac/Linux drivers by printer language, best first (same list as server/printeradm.py)
+GENERIC_BY_LANG = (
+    ("PCL 6", "foomatic-db-compressed-ppds:0/ppd/foomatic-ppd/Generic-PCL_6_PCL_XL_Printer-pxlmono.ppd"),
+    ("PostScript", "foomatic-db-compressed-ppds:0/ppd/foomatic-ppd/Generic-PostScript_Printer-Postscript.ppd"),
+    ("PCL 5", "drv:///sample.drv/generpcl.ppd"),
+)
+
+
+def printer_languages(ip):
+    """Page languages the printer says it understands (SNMP Printer-MIB prtInterpreterDescription),
+    e.g. ["PCL 6", "PCL 5", "PostScript"]. [] = it did not say (SNMP off) or only its own (GDI) language."""
+    try:
+        # -t 2 -r 1: a copier waking from sleep answers SNMP late
+        out = subprocess.run(["snmpwalk", "-v1", "-c", SNMP_COMMUNITY, "-Oqv", "-t", "2", "-r", "1", ip,
+                              "1.3.6.1.2.1.43.15.1.1.5"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    text = out.upper().replace(" ", "")
+    langs = []
+    if "PCL6" in text or "PCLXL" in text:
+        langs.append("PCL 6")
+    if "POSTSCRIPT" in text or re.search(r"\bPS\d?\b", out.upper()) or "BR-SCRIPT" in text or "KPDL" in text:
+        langs.append("PostScript")
+    if re.search(r"PCL5|PCL\b", text):
+        langs.append("PCL 5")
+    if "PDF" in text:
+        langs.append("PDF")
+    return langs
+
+
+def recommended_model(langs, models, model_text="", ipp=False):
+    """The Mac/Linux driver to preselect: driverless if the printer offers IPP, else a driver for
+    this exact model, else the generic driver for a language the printer understands."""
+    if ipp:
+        return "everywhere"
+    exact = matching_windows_driver(model_text, [d for _m, d in models])
+    if exact:
+        return next(m for m, d in models if d == exact)
+    available = {m for m, _d in models}
+    for lang, model in GENERIC_BY_LANG:
+        if lang in langs and model in available:
+            return model
+    return ""
+
+
 def _snmp_descr(ip):
     """Model text from the printer (SNMP sysDescr / hrDeviceDescr)."""
     for oid in ("1.3.6.1.2.1.25.3.2.1.3.1", "1.3.6.1.2.1.1.1.0"):
@@ -715,13 +761,15 @@ def printer_add_form():
         else:
             probe = probe_printer(ip)   # no printing port: probe["diag"] explains why (template)
     query = request.args.get("q", "") or (model_query(probe["model"]) if probe else "")
-    models = useradm("models", timeout=90, query=query).get("models", []) if query else []
+    models = useradm("models", timeout=90, query=query).get("models", []) if query or probe else []
     drivers = useradm("windrivers").get("drivers", []) if probe else []
     suggested = re.sub(r"[^A-Za-z0-9]+", "-", model_query(probe["model"]) if probe else "").strip("-").upper()
     win_driver = matching_windows_driver(probe["model"] if probe else "", drivers)
+    langs = printer_languages(ip) if probe else []
+    chosen = recommended_model(langs, models, probe["model"], bool(probe.get("ipp"))) if probe else ""
     return render_template("printer_add.html", page="printers", ip=ip, found=found, probe=probe,
                            query=query, models=models, drivers=drivers, suggested=suggested[:40],
-                           win_driver=win_driver)
+                           win_driver=win_driver, langs=langs, chosen=chosen)
 
 
 def matching_windows_driver(model, drivers):
@@ -778,6 +826,95 @@ def drivers_register():
     res = useradm("drivers_register", timeout=170)
     flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
     return redirect(request.form.get("back") or url_for("printers"))
+
+
+def local_back(default):
+    back = request.form.get("back", "")
+    return back if back.startswith("/") and not back.startswith("//") else default
+
+
+@app.route("/drivers/linux", methods=["POST"])
+@login_required
+def linux_driver_upload():
+    """Printer maker's Linux driver (.deb, .ppd, or an archive with one): the root helper installs
+    its driver files (server/linuxdrivers.py)."""
+    check_csrf()
+    back = local_back(url_for("printers"))
+    f = request.files.get("file")
+    if not f or not f.filename:
+        flash("Choose the driver file first.", "error")
+        return redirect(back)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(f.filename)).lstrip("._")[:100] or "driver"
+    fname = f"{secrets.token_hex(6)}-{safe}"
+    updir = os.path.join(STATE_DIR, "uploads")
+    os.makedirs(updir, mode=0o750, exist_ok=True)
+    f.save(os.path.join(updir, fname))
+    res = useradm("linuxdriver_install", timeout=170, file=fname)
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(back)
+
+
+def dashboard_printer(name):
+    p = next((p for p in all_printers() if str(p["name"]) == name), None)
+    if p is None:
+        abort(404)
+    return p
+
+
+@app.route("/printers/<name>/edit")
+@login_required
+def printer_edit(name):
+    p = dashboard_printer(name)
+    attrs = conn().getPrinters().get(name, {})
+    query = request.args.get("q", "") or model_query(str(p.get("description") or name))
+    models = useradm("models", timeout=90, query=query).get("models", [])
+    res = useradm("printer_options", name=name)
+    host = urlsplit(str(p.get("uri", ""))).hostname or ""
+    langs = printer_languages(host) if host else []
+    current_model = (p.get("drivers") or [""])[0]
+    chosen = current_model if any(m == current_model for m, _d in models) else \
+        recommended_model(langs, models, str(p.get("description") or ""))
+    return render_template("printer_edit.html", page="printers", p=p, query=query, models=models,
+                           current=attrs.get("printer-make-and-model", "?"), langs=langs, chosen=chosen,
+                           packs=useradm("driverpacks").get("packs", []),
+                           options=res.get("options", []) if res.get("ok") else [])
+
+
+@app.route("/printers/<name>/driverpack", methods=["POST"])
+@login_required
+def printer_driverpack(name):
+    check_csrf()
+    res = useradm("driverpack_install", timeout=190, package=request.form.get("package", ""))
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("printer_edit", name=name))
+
+
+@app.route("/printers/<name>/macdriver", methods=["POST"])
+@login_required
+def printer_macdriver(name):
+    check_csrf()
+    res = useradm("printer_macdriver", name=name, pattern=request.form.get("pattern", ""))
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("printer_edit", name=name))
+
+
+@app.route("/printers/<name>/driver", methods=["POST"])
+@login_required
+def printer_driver(name):
+    check_csrf()
+    res = useradm("printer_driver", timeout=170, name=name, model=request.form.get("model", ""))
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("printer_edit", name=name))
+
+
+@app.route("/printers/<name>/settings", methods=["POST"])
+@login_required
+def printer_settings(name):
+    check_csrf()
+    options = {k[4:]: v for k, v in request.form.items() if k.startswith("opt_") and v}
+    res = useradm("printer_settings", timeout=60, name=name, options=options)
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("printer_edit", name=name))
 
 
 # ---------------------------------------------------------------- API for printsrv-setup.exe
@@ -916,7 +1053,10 @@ def pc_setup():
         printers = [p for p in windows_printer_list() if p["windows_mode"] != "none"]
     except Exception:  # noqa: BLE001
         printers = []
-    return render_template("pc_setup.html", page="pc-setup", conf=server_conf(), printers=printers)
+    # Mac: one Terminal command. request.host is the address this browser reached the server on.
+    mac_cmd = f'sudo bash -c "$(curl -fsSk https://{request.host}{url_for("download_mac")})"'
+    return render_template("pc_setup.html", page="pc-setup", conf=server_conf(), printers=printers,
+                           mac_cmd=mac_cmd)
 
 
 @app.route("/download/windows-setup.zip")

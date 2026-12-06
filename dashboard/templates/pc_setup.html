@@ -46,12 +46,18 @@
 
   <section class="card">
     <h2>Mac</h2>
-    <p><a class="btn active" href="{{ url_for('download_mac') }}">Download Mac setup</a></p>
+    <p>Open this page on the Mac itself (Safari: <code>https://{{ conf.get('SERVER_NAME', 'printsrv') }}.local:{{ request.host.rsplit(':', 1)[1] if ':' in request.host else '443' }}/pc-setup</code>).</p>
     <ol>
-      <li>Open <strong>Terminal</strong>.</li>
-      <li>Type <code>sudo bash ~/Downloads/setup-mac.sh</code> and press Enter (asks for the Mac password).</li>
-      <li>Print a test page to Toshiba and Epson.</li>
+      <li>Click <strong>Copy</strong>:
+        <input type="text" id="maccmd" readonly value="{{ mac_cmd }}" onclick="this.select()" style="width:100%">
+        <button type="button" onclick="var i=document.getElementById('maccmd');i.select();
+          (navigator.clipboard ? navigator.clipboard.writeText(i.value) : Promise.reject()).then(
+          ()=>this.textContent='Copied', ()=>{document.execCommand('copy');this.textContent='Copied'})">Copy</button></li>
+      <li>Open <strong>Terminal</strong>, paste (⌘V), press Enter and type the Mac password (nothing shows while typing).</li>
+      <li>Wait for <strong>SUCCESS</strong>, then print a test page to each printer.</li>
     </ol>
+    <p><small class="muted">No Terminal command? <a href="{{ url_for('download_mac') }}">Download the script</a> and run
+      <code>sudo bash ~/Downloads/setup-mac.sh</code>. Running it again is safe.</small></p>
   </section>
 
   <section class="card">

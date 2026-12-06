@@ -159,6 +159,10 @@ ok "accounting backend installed; usage logs kept 60 months"
 
 # ---------------------------------------------------------------------------
 step "4/9 Printer queues"
+# Linux drivers uploaded on the dashboard (Printers > Edit), e.g. after restore.sh on a new server
+if [[ -d $STATE_DIR/linux-drivers ]]; then
+  python3 -I "$REPO/server/linuxdrivers.py" --reinstall || warn "a stored Linux driver did not install (see above)"
+fi
 APPLY_ARGS=(); [[ $RECREATE == 1 ]] && APPLY_ARGS+=(--recreate-queues)
 "$REPO/server/apply-printers.sh" "${APPLY_ARGS[@]}"
 

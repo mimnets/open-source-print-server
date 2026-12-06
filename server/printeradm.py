@@ -7,7 +7,9 @@ Printers from config/printers.yaml are never changed or removed here.
 import fcntl
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 
 import yaml
 
@@ -71,8 +73,6 @@ def op_windrivers(_req):
 
 def op_models(req):
     words = [w.lower() for w in re.findall(r"[A-Za-z0-9.+-]+", str(req.get("query", "")))][:6]
-    if not words:
-        return {"models": []}
     code, out = _run(["lpinfo", "-m"], timeout=60)
     lines = [l for l in out.splitlines() if " " in l and not l.startswith("driverless:")]
 
@@ -87,13 +87,92 @@ def op_models(req):
                     break
         return hits
 
-    found = search(words)
+    found = search(words) if words else []    # no words: only the generic drivers below
     if not found and len(words) > 1:          # full model unknown: show the brand's drivers
         found = search(words[:1])
-    # Generic drivers that work with most office printers
-    for ws in (["generic pcl 6"], ["generic pcl 5e"], ["generic postscript"]):
-        found += [h for h in search(ws, 1) if h not in found]
+    # Generic drivers that work with most office printers (PCL 6, PCL 5, PostScript)
+    for line in lines:
+        model, desc = line.split(" ", 1)
+        if model in GENERIC_MODELS and [model, desc.strip()] not in found:
+            found.append([model, desc.strip()])
     return {"models": found}
+
+
+GENERIC_MODELS = (
+    "foomatic-db-compressed-ppds:0/ppd/foomatic-ppd/Generic-PCL_6_PCL_XL_Printer-pxlmono.ppd",
+    "drv:///sample.drv/generpcl.ppd",
+    "foomatic-db-compressed-ppds:0/ppd/foomatic-ppd/Generic-PostScript_Printer-Postscript.ppd",
+)
+
+# Free driver packages from Ubuntu that the dashboard may install (Printers > Edit). A fixed list:
+# the dashboard can never install anything else.
+DRIVER_PACKS = (
+    ("openprinting-ppds", "PostScript drivers from the makers (Ricoh, Kyocera, Sharp, Xerox, Konica Minolta, "
+                          "Toshiba …) for printers with PostScript"),
+    ("printer-driver-hpcups", "HP: most HP printers (hplip)"),
+    ("printer-driver-splix", "Samsung, Xerox and Dell lasers that speak SPL/QPDL"),
+    ("printer-driver-brlaser", "Brother lasers, including many without PCL/PostScript"),
+    ("printer-driver-foo2zjs", "Many small lasers without PCL/PostScript: HP LaserJet 1000/1018/1020/P1005 …, "
+                               "some Konica Minolta, Samsung, Xerox, Oki"),
+    ("printer-driver-gutenprint", "Inkjets and photo printers: Canon, Epson, HP and many more"),
+    ("printer-driver-escpr", "Epson inkjets (ESC/P-R)"),
+    ("printer-driver-oki", "Oki"),
+    ("printer-driver-fujixerox", "Fuji Xerox DocuPrint"),
+    ("printer-driver-sag-gdi", "Ricoh Aficio SP 1000S / SP 1100S"),
+    ("printer-driver-min12xxw", "Konica Minolta PagePro 1200W-1500W"),
+    ("printer-driver-pxljr", "HP Color LaserJet 3500/3550/3600"),
+    ("printer-driver-c2esp", "Kodak ESP inkjets"),
+    ("printer-driver-ptouch", "Brother P-touch label printers"),
+    ("printer-driver-dymo", "DYMO label printers"),
+)
+
+
+def op_driverpacks(_req):
+    names = [n for n, _d in DRIVER_PACKS]
+    code, out = _run(["dpkg-query", "-W", "-f", "${Package} ${db:Status-Abbrev}\n", *names], timeout=20)
+    installed = {l.split()[0] for l in out.splitlines() if len(l.split()) > 1 and l.split()[1].startswith("ii")}
+    return {"packs": [(n, d, n in installed) for n, d in DRIVER_PACKS]}
+
+
+def op_driverpack_install(req):
+    name = str(req.get("package", ""))
+    if name not in {n for n, _d in DRIVER_PACKS}:
+        raise ValueError("Not one of the driver packages offered here.")
+    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    apt = ["apt-get", "-o", "DPkg::Lock::Timeout=60", "-q", "-y"]
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        subprocess.run(apt + ["update"], capture_output=True, timeout=70, env=env)
+        r = subprocess.run(apt + ["install", "--no-install-recommends", name],
+                           capture_output=True, text=True, timeout=110, env=env)
+    if r.returncode != 0:
+        raise RuntimeError(f"Could not install {name} (does the server have internet?): " + _tail(r.stdout + r.stderr, 3))
+    return {"message": f"{name} installed. Search for your printer model under Mac/Linux driver."}
+
+
+VALID_GLOB = re.compile(r"^[A-Za-z0-9*?._+-]{1,60}$")
+
+
+def op_printer_macdriver(req):
+    """For a raw (Windows-only) printer: file name pattern of the maker's Mac driver (PPD), used by
+    the Mac setup script. Empty = Macs skip this printer."""
+    name = str(req.get("name", "")).strip()
+    pattern = str(req.get("pattern", "")).strip()
+    if pattern and (not VALID_GLOB.match(pattern) or not re.search(r"[A-Za-z0-9]", pattern)):
+        raise ValueError("Pattern: letters, digits and * ? . _ + - only, no spaces, e.g. *MP*2014*")
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        local = _load_local()
+        entry = _own_entry(local, name)
+        if (entry.get("drivers") or ["raw"]) != ["raw"]:
+            raise ValueError("Only for printers with the Mac/Linux driver 'raw'; the others print without a Mac driver.")
+        if pattern:
+            entry["mac_ppd_glob"] = pattern
+        else:
+            entry.pop("mac_ppd_glob", None)
+        _save_local(local)
+    return {"message": f"{name}: Macs use the maker's Mac driver matching '{pattern}'. Run the Mac setup again on the Macs."
+            if pattern else f"{name}: Macs skip this printer."}
 
 
 def _model_exists(model):
@@ -232,6 +311,157 @@ def op_drivers_register(_req):
     return {"message": "Uploaded drivers registered: " + ", ".join(windows_drivers())}
 
 
+UPLOAD_DIR = "/var/lib/vcl-printdash/uploads"      # the dashboard's own state folder
+VALID_UPLOAD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+MAX_UPLOAD = 64 * 1024 * 1024
+
+
+def op_linuxdriver_install(req):
+    """Install a printer maker's Linux driver uploaded on the dashboard (server/linuxdrivers.py)."""
+    import linuxdrivers
+    fname = str(req.get("file", ""))
+    if not VALID_UPLOAD.match(fname):
+        raise ValueError("Bad file name.")
+    path = os.path.join(UPLOAD_DIR, fname)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise ValueError("Uploaded file not found.")
+    try:
+        st = os.fstat(fd)
+        if not (st.st_mode & 0o170000 == 0o100000) or st.st_size > MAX_UPLOAD:
+            raise ValueError("Not a regular file, or larger than 64 MB.")
+        with tempfile.NamedTemporaryFile(dir="/run") as tmp, os.fdopen(fd, "rb", closefd=False) as src:
+            shutil.copyfileobj(src, tmp)
+            tmp.flush()
+            stored = fname.split("-", 1)[1] if "-" in fname else fname   # drop the upload token
+            with open(LOCK, "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                r = linuxdrivers.store_and_install(tmp.name, stored)
+    finally:
+        os.close(fd)
+        os.remove(path)
+    names = ", ".join(n for _m, n in r["models"][:8]) + (" …" if len(r["models"]) > 8 else "")
+    msg = f"Linux driver installed: {names}. Choose it under Mac/Linux driver."
+    if r["warnings"]:
+        msg += " Warnings: " + "; ".join(r["warnings"][:5])
+    return {"message": msg, "models": r["models"]}
+
+
+def _queue_options(name):
+    """Default settings of a queue's driver: [(key, label, [choices], default)] from lpoptions -l."""
+    code, out = _run(["lpoptions", "-p", name, "-l"], timeout=20)
+    opts = []
+    for line in out.splitlines():
+        m = re.match(r"^([^/:\s]+)/?([^:]*):\s*(.*)$", line)
+        if not m:
+            continue
+        choices, default = [], ""
+        for c in m.group(3).split():
+            if c.startswith("Custom."):
+                continue
+            if c.startswith("*"):
+                c = c[1:]
+                default = c
+            choices.append(c)
+        if choices:
+            opts.append((m.group(1), m.group(2) or m.group(1), choices, default))
+    return opts
+
+
+def _own_entry(local, name):
+    """The dashboard entry of a printer; printers of config/printers.yaml are changed in that file."""
+    if name in _repo_names():
+        raise ValueError(f"{name} is set in config/printers.yaml; change it there.")
+    for p in local:
+        if str(p.get("name")) == name and not p.get("override"):
+            return p
+    raise ValueError(f"No printer named {name}.")
+
+
+def _set_options(name, options):
+    if options:
+        args = ["lpadmin", "-p", name]
+        for k, v in options.items():
+            args += ["-o", f"{k}={v}"]
+        code, out = _run(args, timeout=30)
+        if code != 0:
+            raise RuntimeError("Could not save the settings: " + _tail(out, 3))
+
+
+def op_printer_options(req):
+    return {"options": _queue_options(str(req.get("name", "")).strip())}
+
+
+def op_printer_driver(req):
+    """Change a printer's Mac/Linux driver. Windows PCs are not affected (their jobs arrive raw)."""
+    name = str(req.get("name", "")).strip()
+    model = str(req.get("model", "")).strip()
+    if not _model_exists(model):
+        raise ValueError(f"Driver '{model}' not found on the server.")
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        local = _load_local()
+        entry = _own_entry(local, name)
+        uri = str(entry.get("uri", ""))
+        if model == "everywhere" and not uri.startswith(("ipp://", "ipps://")):
+            raise ValueError("Driverless (IPP Everywhere) needs an ipp:// address.")
+        if model == "raw" and entry.get("windows_mode") == "ipp":
+            raise ValueError("Windows' built-in IPP driver needs a Mac/Linux driver on the server (not 'raw').")
+        code, out = _run(["lpstat", "-v", name], timeout=20)
+        device_uri = out.split(": ", 1)[1].strip() if code == 0 and ": " in out else uri
+        if model == "everywhere":        # driverless asks the printer itself: needs the real address
+            code, out = _run(["lpadmin", "-p", name, "-v", uri, "-m", model], timeout=120)
+            _run(["lpadmin", "-p", name, "-v", device_uri], timeout=20)
+        else:
+            code, out = _run(["lpadmin", "-p", name, "-m", model], timeout=60)
+        if code != 0:
+            raise RuntimeError("Could not change the driver: " + _tail(out, 3))
+        # keep the saved settings the new driver also has (e.g. PageSize A4), drop the others
+        valid = {k: set(ch) for k, _l, ch, _d in _queue_options(name)}
+        kept = {k: v for k, v in (entry.get("options") or {}).items() if str(v) in valid.get(k, ())}
+        _set_options(name, kept)
+        entry["drivers"] = [model]
+        if kept:
+            entry["options"] = kept
+        else:
+            entry.pop("options", None)
+        entry.pop("mac_ppd_glob", None)
+        _save_local(local)
+    return {"message": f"{name}: Mac/Linux driver changed. Check its default settings below. "
+                       "Windows PCs are not affected."}
+
+
+def op_printer_settings(req):
+    """Save a printer's default settings (tray, paper feed, duplex …) for Mac/Linux jobs."""
+    name = str(req.get("name", "")).strip()
+    wanted = req.get("options") or {}
+    if not isinstance(wanted, dict):
+        raise ValueError("Bad settings.")
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        local = _load_local()
+        entry = _own_entry(local, name)
+        current = {k: (set(ch), d) for k, _l, ch, d in _queue_options(name)}
+        changed = {}
+        for k, v in wanted.items():
+            k, v = str(k), str(v)
+            if k not in current or v not in current[k][0]:
+                raise ValueError(f"Setting {k}={v} is not offered by this printer's driver.")
+            if v != current[k][1]:
+                changed[k] = v
+        _set_options(name, changed)
+        opts = dict(entry.get("options") or {})
+        opts.update(changed)
+        if opts:
+            entry["options"] = opts
+        _save_local(local)
+    return {"message": f"{name}: {len(changed)} setting(s) saved." if changed else f"{name}: nothing changed."}
+
+
 OPS = {"windrivers": op_windrivers, "models": op_models, "printer_add": op_printer_add,
        "printer_remove": op_printer_remove, "drivers_register": op_drivers_register,
-       "printer_windows": op_printer_windows}
+       "printer_windows": op_printer_windows, "linuxdriver_install": op_linuxdriver_install,
+       "printer_options": op_printer_options, "printer_driver": op_printer_driver,
+       "printer_settings": op_printer_settings, "driverpacks": op_driverpacks,
+       "driverpack_install": op_driverpack_install, "printer_macdriver": op_printer_macdriver}

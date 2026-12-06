@@ -74,7 +74,8 @@ sudo /opt/printsrv/server/add-user.sh scanner              # copier scan account
 In a browser: **https://SERVER-IP:8631** → "Advanced" → "Continue" (self-signed
 certificate) → log in as `admin`.
 - **Printers → + Add printer**: add one test printer (start with "Windows built-in (IPP Class
-  Driver)" — no driver upload needed).
+  Driver)" — no driver upload needed). No driver for the printer, or Macs print nothing:
+  Printers → **Edit** — see [printer-drivers.md](../../docs/printer-drivers.md).
 - **Users**: add the laptop user. Username = the laptop's Windows username, password = the
   laptop's Windows password.
 
@@ -119,8 +120,8 @@ Without the .exe: right-click `setup-printers.bat` → **Run as administrator** 
 1. In Safari open **https://printsrv.local:8631/pc-setup** (a Mac needs the `.local` name;
    or https://SERVER-IP:8631/pc-setup). Safari warns about the certificate → **Show Details** →
    **visit this website**.
-2. Click **Download Mac setup**.
-3. In **Terminal**: `sudo bash ~/Downloads/setup-mac.sh` (asks for the Mac password) → **SUCCESS**.
+2. Under **Mac**, click **Copy**.
+3. Open **Terminal**, paste (⌘V), press Enter and type the Mac password → **SUCCESS**.
 4. Print a test page to each printer from **System Settings → Printers & Scanners**.
 
 ### 2.3 Check

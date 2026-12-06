@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ p.name }}{% endblock %}
+{% block content %}
+<h1>Edit {{ p.name }} <small>{{ p.description }}</small></h1>
+{% if not p.dashboard %}
+<div class="banner warn">This printer is set in <code>config/printers.yaml</code> on the server; change it there.</div>
+{% endif %}
+<div class="steps">
+
+<section class="step">
+  <h2>Mac/Linux driver</h2>
+  <p>Now: <strong>{{ current }}</strong></p>
+  <p class="hint">Used for jobs from Macs (and Linux). Windows PCs are not affected: they print with their own driver.</p>
+  <form method="get" action="{{ url_for('printer_edit', name=p.name) }}" class="range">
+    <label>Search drivers <input name="q" value="{{ query }}" placeholder="e.g. Ricoh 2014D"></label>
+    <button>Search</button>
+  </form>
+  {% if p.dashboard %}
+  <form method="post" action="{{ url_for('printer_driver', name=p.name) }}" class="range">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <select name="model" required>
+      {% for m, d in models %}<option value="{{ m }}" {{ 'selected' if m == chosen }}>{{ d }}</option>{% endfor %}
+      {% if (p.uri or '').startswith('ipp') %}<option value="everywhere" {{ 'selected' if chosen == 'everywhere' }}>Driverless (IPP Everywhere)</option>{% endif %}
+      <option value="raw" {{ 'selected' if chosen == 'raw' }}>None (raw) — Windows only, Macs need the maker's Mac driver</option>
+    </select>
+    <button class="btn active">Use this driver</button>
+  </form>
+  {% endif %}
+  <p class="hint">{% include "_printer_languages.html" %}</p>
+
+  <h3>Driver not in the list? Install a free driver pack</h3>
+  <p class="hint">Free drivers from Ubuntu for printers without PCL/PostScript (needs internet on the server, up to
+    3 minutes). Then search for the model above.</p>
+  <details>
+    <summary>Show driver packs</summary>
+    <table class="narrow">
+      {% for pkg, desc, installed in packs %}
+      <tr><td><code>{{ pkg }}</code></td><td>{{ desc }}</td>
+        <td>{% if installed %}<span class="badge ok">installed</span>
+          {% elif p.dashboard %}<form method="post" action="{{ url_for('printer_driverpack', name=p.name) }}" class="inline">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="package" value="{{ pkg }}">
+            <button>Install</button></form>{% endif %}</td></tr>
+      {% else %}<tr><td class="empty">Driver pack list not available.</td></tr>{% endfor %}
+    </table>
+  </details>
+
+  <h3>Or upload the printer maker's Linux driver</h3>
+  <p class="hint">From the maker's support site, the <strong>Linux</strong> driver for this model: a <code>.deb</code>,
+    <code>.ppd</code>, or the <code>.zip</code>/<code>.tar.gz</code>/<code>.exe</code> it comes in. Only its driver files
+    are installed (no install scripts). The server keeps a copy and installs it again after updates or a restore.
+    Then search for the model above.</p>
+  <form method="post" action="{{ url_for('linux_driver_upload') }}" enctype="multipart/form-data" class="range">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="back" value="{{ url_for('printer_edit', name=p.name) }}">
+    <input type="file" name="file" required>
+    <button>Upload and install</button>
+  </form>
+
+  {% if (p.drivers or ['raw']) == ['raw'] and p.dashboard %}
+  <h3>No Linux driver at all: Macs with the maker's Mac driver</h3>
+  <p class="hint">With "raw" the server passes the pages on unchanged: Windows PCs print with their own driver, and
+    a Mac can print too if the maker's <strong>Mac</strong> driver is installed on it. Type part of the Mac driver's
+    file name (in <code>/Library/Printers/PPDs/Contents/Resources/</code> on a Mac with that driver), with
+    <code>*</code> for "anything". The Mac setup then adds this printer with that driver; Macs without it get a message.</p>
+  <form method="post" action="{{ url_for('printer_macdriver', name=p.name) }}" class="range">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Mac driver file <input name="pattern" value="{{ p.mac_ppd_glob or '' }}" placeholder="e.g. *MP*2014*"
+      pattern="[A-Za-z0-9*?._+\-]{0,60}"></label>
+    <button>Save</button> <small class="muted">empty = Macs skip this printer</small>
+  </form>
+  {% endif %}
+</section>
+
+<section class="step">
+  <h2>Default settings for Mac/Linux jobs</h2>
+  {% if options and p.dashboard %}
+  <form method="post" action="{{ url_for('printer_settings', name=p.name) }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <div class="form-grid">
+      {% for key, label, choices, default in options %}
+      {% set cur = default or ((p.options or {}).get(key) | string if (p.options or {}).get(key) is not none else '') %}
+      <label for="opt_{{ key }}">{{ label }}</label>
+      <select id="opt_{{ key }}" name="opt_{{ key }}">
+        {% if cur not in choices %}<option value="" selected>(not set)</option>{% endif %}
+        {% for c in choices %}<option {{ 'selected' if c == cur }}>{{ c }}</option>{% endfor %}
+      </select>
+      {% endfor %}
+    </div>
+    <p><button class="btn active">Save settings</button></p>
+  </form>
+  <p class="hint">Paper from the wrong tray, or a warning on the copier and the page cut off? Check the input tray and
+    the paper feed / orientation setting. A setting chosen in the Mac's print dialog still wins over these defaults.</p>
+  {% elif not options %}
+  <p class="muted">This driver has no settings (e.g. "raw").</p>
+  {% endif %}
+</section>
+
+</div>
+<p><a class="btn" href="{{ url_for('printers') }}">Back to Printers</a></p>
+{% endblock %}

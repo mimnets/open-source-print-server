@@ -59,6 +59,7 @@
       <td class="num">{{ '{:,}'.format(p.counter) if p.counter else '-' }}{% if p.counter %}<br><small>{{ p.counter_kind }}</small>{% endif %}</td>
       <td class="actions"><a class="btn" href="{{ url_for('printer_log', name=p.name) }}">Log</a>
         {% if p.name in dash_names %}
+        <a class="btn" href="{{ url_for('printer_edit', name=p.name) }}">Edit</a>
         <form method="post" action="{{ url_for('printer_remove', name=p.name) }}" class="inline">
           <input type="hidden" name="csrf" value="{{ csrf_token() }}">
           <label><input type="checkbox" name="confirm" value="yes" required> sure</label>

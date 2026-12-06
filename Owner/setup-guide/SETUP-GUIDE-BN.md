@@ -74,7 +74,8 @@ sudo /opt/printsrv/server/add-user.sh scanner              # কপিয়া�
 ব্রাউজারে: **https://SERVER-IP:8631** → "Advanced" → "Continue" (নিজস্ব সার্টিফিকেট) →
 `admin` দিয়ে লগইন।
 - **Printers → + Add printer**: একটা টেস্ট প্রিন্টার যোগ করুন (প্রথমে "Windows built-in (IPP
-  Class Driver)" নিন — ড্রাইভার আপলোড লাগে না)।
+  Class Driver)" নিন — ড্রাইভার আপলোড লাগে না)। প্রিন্টারের ড্রাইভার না থাকলে বা Mac থেকে প্রিন্ট না হলে:
+  Printers → **Edit** — দেখুন [printer-drivers.md](../../docs/printer-drivers.md)।
 - **Users**: ল্যাপটপের ইউজার যোগ করুন। username = ল্যাপটপের Windows username, password =
   ল্যাপটপের Windows password।
 
@@ -118,8 +119,8 @@ ping printsrv
 1. Safari-তে খুলুন **https://printsrv.local:8631/pc-setup** (Mac-এ `.local` নাম লাগে;
    অথবা https://SERVER-IP:8631/pc-setup)। সার্টিফিকেটের সতর্কবার্তা এলে → **Show Details** →
    **visit this website**।
-2. **Download Mac setup** ক্লিক করুন।
-3. **Terminal**-এ: `sudo bash ~/Downloads/setup-mac.sh` (Mac-এর পাসওয়ার্ড চাইবে) → **SUCCESS**।
+2. **Mac** অংশে **Copy** ক্লিক করুন।
+3. **Terminal** খুলে paste করুন (⌘V), Enter চাপুন, Mac-এর পাসওয়ার্ড দিন → **SUCCESS**।
 4. **System Settings → Printers & Scanners** থেকে প্রতিটা প্রিন্টারে টেস্ট পেজ প্রিন্ট করুন।
 
 ### ২.৩ যাচাই

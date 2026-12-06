@@ -1,0 +1,11 @@
+{# What the printer says it understands (SNMP) and what that means for the Mac/Linux driver. #}
+{% if langs %}
+  This printer understands: <strong>{{ langs|join(", ") }}</strong>.
+  {% if chosen %}The matching driver is chosen for you.{% endif %}
+  No exact driver for the model? A generic <em>PCL 6</em>, <em>PostScript</em> or <em>PCL 5</em> driver works with it.
+{% else %}
+  The printer did not say which languages it understands (SNMP off, or it only speaks its maker's own "GDI" language).
+  Then use a driver for this exact model: search above, install a free driver pack, or upload the maker's Linux driver
+  (Printers → <em>Edit</em>). None at all? Choose "raw": Windows PCs still print with their own driver.
+{% endif %}
+<a href="https://github.com/mimnets/open-source-print-server/blob/main/docs/printer-drivers.md">Driver guide</a>

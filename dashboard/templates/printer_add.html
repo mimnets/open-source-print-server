@@ -85,9 +85,11 @@
       <label for="model">Mac/Linux driver</label>
       <select id="model" name="model" required>
         {% if probe.ipp %}<option value="everywhere">Driverless (IPP Everywhere) — best for modern printers; needs the IPP connection</option>{% endif %}
-        {% for m, d in models %}<option value="{{ m }}">{{ d }}</option>{% endfor %}
+        {% for m, d in models %}<option value="{{ m }}" {{ 'selected' if m == chosen }}>{{ d }}</option>{% endfor %}
         <option value="raw">None (raw) — Windows only, Macs cannot use it</option>
       </select>
+      <span></span>
+      <small class="hint">{% include "_printer_languages.html" %}</small>
       <label for="accounting">Count pages</label>
       <label><input type="checkbox" id="accounting" name="accounting" value="1" checked>
         count pages with the printer's own counter (SNMP){% if not probe.model %} — the printer did not answer SNMP, untick this{% endif %}</label>
@@ -95,6 +97,8 @@
       <input type="text" id="counter_oid" name="counter_oid" placeholder="empty = total counter (includes copies)">
     </div>
     {% if not models and query %}<p class="hint">No server driver matches "{{ query }}". Try fewer words in the search above, or use Driverless.</p>{% endif %}
+    <p class="hint">The maker has a Linux driver for this model? Add the printer now, then Printers → <em>Edit</em> →
+      <em>Upload the printer maker's Linux driver</em>, and choose it there.</p>
   </section>
 
   <section class="step">

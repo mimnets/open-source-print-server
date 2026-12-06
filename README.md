@@ -107,6 +107,8 @@ From now on almost everything is done on the dashboard.
 1. Give the printer a fixed IP. Type it, or click **Find printers on the network**.
 2. Pick the connection (port 9100 is the most reliable) and a Mac/Linux driver
    (*Driverless* for modern printers; search by model; generic PCL/PostScript always offered).
+   The page asks the printer which languages it understands (PCL 6, PostScript …) and
+   preselects the matching driver.
 3. Windows driver:
    - **Windows built-in (IPP Class Driver)** — nothing to upload. Easiest.
    - **Vendor driver** (all features, needed for printers without a Linux driver): easiest with
@@ -119,7 +121,22 @@ From now on almost everything is done on the dashboard.
      driver, and a red one when a printer is linked to a driver that is missing on the server.
    - **Same settings on every PC** (A4, duplex, colour, department code …): set the printer's
      **Printing Defaults** once on the server — see [docs/printing-defaults.md](docs/printing-defaults.md).
-4. **Count pages** uses the printer's SNMP counter. Some printers have a "printer only" counter
+4. **No driver for your printer? Macs print nothing?** Macs print through the Mac/Linux driver on
+   the server (Windows PCs use their own). Printers → **Edit** at the printer offers every way:
+   - change the **Mac/Linux driver** (search by model, or the generic driver for a language the
+     printer understands);
+   - **Install a free driver pack** with one click (HP, Brother, Samsung/Xerox, many small GDI
+     lasers, inkjets, the makers' PostScript drivers …);
+   - **Upload the printer maker's Linux driver** (`.deb`, `.ppd`, or the `.zip`/`.tar.gz`/`.exe`
+     it comes in). Only its driver files are installed; the server keeps a copy and installs it
+     again on updates or after a restore;
+   - no Linux driver at all: **raw** — Windows prints as always, and Macs use the maker's
+     **Mac driver** (type its file name pattern on the same page);
+   - **default settings** for Mac jobs (tray, paper feed, duplex …).
+
+   Full guide with the order to try and a troubleshooting table (wrong tray, page cut off,
+   "did not accept data file", nothing comes out): [docs/printer-drivers.md](docs/printer-drivers.md).
+5. **Count pages** uses the printer's SNMP counter. Some printers have a "printer only" counter
    that excludes copies — put its OID in *Counter OID* if you know it.
 
 ## 7. Users (dashboard → Users)
@@ -210,10 +227,14 @@ Good to know:
 
 ### Mac
 
-In Safari open **https://printsrv.local:8631/pc-setup** (or `https://SERVER-IP:8631/pc-setup`),
-download the Mac script, then in Terminal: `sudo bash ~/Downloads/setup-mac.sh`. No printsrv
-login is needed. Printers that only have a Windows driver on the server need the vendor's Mac
-driver installed first; the script says so.
+On the Mac, open **https://printsrv.local:8631/pc-setup** in Safari (or `https://SERVER-IP:8631/pc-setup`),
+click **Copy** under Mac, paste it into **Terminal** and type the Mac password. The command is:
+```bash
+sudo bash -c "$(curl -fsSk https://printsrv.local:8631/download/setup-mac.sh)"
+```
+(Or download the script and run `sudo bash ~/Downloads/setup-mac.sh`.) No printsrv login and no
+printer drivers are needed on the Mac: the server converts the pages. A printer set to "raw" on
+the server needs the maker's Mac driver on the Mac first; the script says so.
 
 ## 10. Rollout checklist
 
@@ -259,6 +280,8 @@ drivers, dashboard config, usage logs). Copy it off the server regularly. Restor
 | All printers (even "Microsoft Print to PDF") show **Not connected** after a restart | the Windows print spooler is set to start manually: run `printsrv-setup.exe` again (it sets it to Automatic), or services.msc → Print Spooler → Startup type **Automatic** → Start |
 | Notepad's print window says the printer "doesn't support print preview" | a limit of Notepad's (Windows 11's new) print dialog with vendor drivers, not of the setup; printing works. Other apps (PDF reader, Excel, Word, browsers) show their preview for the same printers |
 | Settings → Printers & scanners shows `SystemSettings.ViewModel.SettingEntry` instead of the printer's settings | a display problem of the Windows Settings app with some older vendor drivers (e.g. Toshiba); the driver works. Open its settings with `printsrv-setup.exe` → **Printing preferences...** (bottom of "Set up this PC"), from the program's **Print → Printer Properties**, or `control printers` → right-click → **Printing preferences** |
+| Mac: nothing comes out, "did not accept data file", wrong tray, page cut off | the Mac/Linux driver on the server does not fit the printer: Printers → **Edit** — [docs/printer-drivers.md](docs/printer-drivers.md) (troubleshooting table at the end) |
+| Mac can't open `https://printsrv:8631` | Macs need the `.local` name: `https://printsrv.local:8631` (or the server's IP) |
 | Printing preferences differ between PCs / no vendor tabs | the printer still uses Windows' basic driver (upload its vendor driver), or users changed their own preferences: set the server's **Printing Defaults** and run *Set up this PC* with **Reset printing preferences** — [docs/printing-defaults.md](docs/printing-defaults.md) |
 | Blank pages | paper size: the default is A4 on the server — check the printer's trays |
 | A queue shows "stopped" | fix the printer (paper, jam), then `sudo cupsenable QUEUE` |
@@ -282,7 +305,10 @@ Extract All করুন, তারপর `printsrv-setup.exe`-এ ডাবল-
 লগইন চাইলে ব্যক্তির printsrv user দিন (ড্যাশবোর্ডের `admin` না); অ্যাকাউন্ট না থাকলে
 *Create this printsrv user* টিক দিয়ে ড্যাশবোর্ড লগইন দিন — ইনস্টলার নিজেই বানিয়ে নেবে।
 কোনো প্রিন্টারের vendor driver লাগলে: একই প্রোগ্রামের **Printer drivers (admin)** ট্যাব।
-একটা ZIP দিয়েই সব PC সেটআপ করা যায়। Mac-এ: `sudo bash ~/Downloads/setup-mac.sh`।
+একটা ZIP দিয়েই সব PC সেটআপ করা যায়। Mac-এ: Safari-তে `https://printsrv.local:8631/pc-setup` →
+**Copy** → Terminal-এ paste করে Enter।
+প্রিন্টারের ড্রাইভার না থাকলে বা Mac থেকে প্রিন্ট না হলে: Printers → **Edit** (ফ্রি driver pack, নির্মাতার
+Linux driver আপলোড, ডিফল্ট সেটিং) — বিস্তারিত: [docs/printer-drivers.md](docs/printer-drivers.md)।
 পরে সার্ভার আপডেট করতে: `sudo /opt/printsrv/server/update.sh` (একটাই কমান্ড)।
 
 ---
