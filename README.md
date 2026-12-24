@@ -7,6 +7,12 @@ One small Linux server replaces a PaperCut-style print server and a "scan PC":
 - **Printing** for Windows (vendor drivers or Windows' built-in driver) and Mac.
 - **Page counting** per user and per printer (from the printers' own counters), CSV export.
 - **Scan to folder**: copiers save scans to `\\printsrv\scan\<copier>`; PCs see it as drive `S:`.
+- **Scan from the PC**: click Scan in the browser (or the desktop icon); the server drives the
+  copier over the network (eSCL/WSD) and saves a PDF in the person's folder, with a notice on the
+  PC — [docs/scanning.md](docs/scanning.md).
+- **Print problem reports**: every PC checks itself hourly, repairs the print settings that
+  Intune/policies remove, and sends a report to the dashboard (**PC reports**) when printing
+  fails — [docs/print-reports.md](docs/print-reports.md).
 - **Web dashboard** (`https://printsrv:8631`): live jobs + cancel, printer status/toner, usage,
   users, add printers, rollout checklist, PC setup downloads.
 
@@ -168,6 +174,12 @@ The dashboard **Setup** page shows the last scan received per folder.
 - Some copiers send a subfolder typed into the share box as part of the share name. Put only
   `scan` in the share field and the subfolder in the separate *directory* field.
 
+**Scan to my folder / scan from the PC:** every print user has a folder `scan\users\<name>`.
+Add an address-book entry per person on the copier (folder `users\<name>`), and/or set up
+**dashboard → Scanners** so staff can start a scan from the browser (desktop icon
+**Scan (printsrv)**, page `https://SERVER-IP:8631/scan`). Windows shows a notice when a new scan
+arrives. Which copiers can do it, and how: [docs/scanning.md](docs/scanning.md).
+
 ## 9. PCs and Macs
 
 On each PC open **https://printsrv:8631/pc-setup** (no login needed). On a Mac use
@@ -216,6 +228,11 @@ To bring PCs that already have the printers to the server's defaults, run **Set 
 Good to know:
 - **Old printers that print straight to a copier** (past the server, pages not counted) are listed
   and removed after setup, once the same printer works through printsrv. Untick the box to keep them.
+- **Print problem reports and self-repair**: setup also installs a background check (Task
+  Scheduler `\printsrv\`). Every hour it puts back the print settings printsrv needs if a policy
+  (e.g. Intune) removed them, and it sends a report to **dashboard → PC reports** when printing
+  fails on that PC. People can send one themselves: Start menu → **printsrv** → **Printing problem
+  - send report to IT**. Guide: [docs/print-reports.md](docs/print-reports.md).
 - **Running the installer again is always safe.** It never adds a printer twice. If the last run
   did not finish, it cleans up first (box *Remove the old printsrv setup first*).
 - **One downloaded ZIP works for all PCs** (e.g. on a USB stick). The installer always gets the
@@ -266,6 +283,7 @@ drivers, dashboard config, usage logs). Copy it off the server regularly. Restor
 
 | Problem | Fix |
 |---|---|
+| A PC shows the job as "pending" but the server queue is empty (no print-out) | the job never left the PC. Dashboard → **PC reports** shows that PC's report (sent automatically, or Start menu → printsrv → *Printing problem - send report to IT*): saved login, settings removed by Intune, name lookup, stuck jobs, Samba's failed logins — causes and fixes: [docs/print-reports.md](docs/print-reports.md) |
 | Installer: "wrong username or password" | It needs the person's **printsrv user** (dashboard → Users), not the dashboard `admin`. No account yet: tick *Create this printsrv user*. |
 | Installer: "certificate does not match" | The server got a new name/IP (new certificate): download a fresh ZIP from the PC setup page |
 | Installer or setup looks stuck | Close it and start it again: it cleans up the unfinished run first |
@@ -287,7 +305,7 @@ drivers, dashboard config, usage logs). Copy it off the server regularly. Restor
 | A queue shows "stopped" | fix the printer (paper, jam), then `sudo cupsenable QUEUE` |
 | Dashboard keeps asking to log in | clear the browser's cookies for the server |
 
-Logs: dashboard `journalctl -u vcl-printdash`, printing `/var/log/cups/error_log`,
+Logs: PC problems dashboard → **PC reports**, dashboard `journalctl -u vcl-printdash`, printing `/var/log/cups/error_log`,
 Samba `/var/log/samba/`, user/printer changes `journalctl -o cat | grep useradm:`.
 
 ---

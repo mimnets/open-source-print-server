@@ -15,6 +15,8 @@
    log file = /var/log/samba/log.%m
    max log size = 1000
    logging = file
+   # Failed logins per PC (log.<pc>) - the dashboard's PC reports show them
+   log level = 0 auth_audit:2
 
    # Printing: jobs go to CUPS unchanged; Windows renders with its own (v3) driver.
    # Samba 4.19 serves the spooler (spoolss) through rpcd_spoolss automatically —

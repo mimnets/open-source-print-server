@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Scan{% endblock %}
+{% block content %}
+<form method="post" action="{{ url_for('scan_logout') }}" class="inline scan-user">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><span>{{ user }}</span> <button>Sign out</button>
+</form>
+<h1>Scan</h1>
+
+{% if not scanners %}
+<p class="empty">No scanner is set up yet. Ask the IT person (dashboard &gt; Scanners).</p>
+{% else %}
+<ol>
+  <li>Put the page face down on the copier glass (or the pages in the feeder, if offered).</li>
+  <li>Click <strong>Scan</strong> and wait (about 20 seconds per page). Repeat for more pages.</li>
+  <li>Click <strong>Save as PDF</strong>. The file is in your folder <code>{{ folder }}</code> (drive S:).</li>
+</ol>
+
+<form method="post" action="{{ url_for('scan_do_page') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <table class="narrow">
+    <tr><th>Copier</th><td><select name="scanner">{% for s in scanners %}
+      <option{% if opts.scanner == s.name %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></td></tr>
+    {% set s0 = (scanners|selectattr('name', 'equalto', opts.scanner)|first) or scanners[0] %}
+    <tr><th>Colour</th><td><select name="mode">{% for m in s0.modes %}
+      <option{% if (opts.mode or 'Gray') == m %} selected{% endif %}>{{ m }}</option>{% endfor %}</select></td></tr>
+    <tr><th>Quality</th><td><select name="resolution">{% for r in s0.resolutions %}
+      <option value="{{ r }}"{% if (opts.resolution or '200') == r %} selected{% endif %}>{{ r }} dpi{% if r == '200' %} (normal){% elif r|int >= 400 %} (large file){% endif %}</option>{% endfor %}</select></td></tr>
+    <tr><th>From</th><td><select name="source">{% for src in s0.sources %}
+      <option{% if opts.source == src %} selected{% endif %}>{{ src }}</option>{% endfor %}</select></td></tr>
+    <tr><th>Paper</th><td><select name="size">{% for z in sizes %}
+      <option{% if (opts.size or 'A4') == z %} selected{% endif %}>{{ z }}</option>{% endfor %}</select></td></tr>
+  </table>
+  <p><button class="primary">Scan</button>
+    {% if scanners|length > 1 %}<small class="muted">The settings show what the selected copier offers; after changing the copier, scan once to see its own list.</small>{% endif %}</p>
+</form>
+
+{% if pending %}
+<p><strong>{{ pending }} page(s) scanned, not saved yet.</strong></p>
+<form method="post" action="{{ url_for('scan_do_finish') }}" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="primary">Save as PDF</button></form>
+<form method="post" action="{{ url_for('scan_do_discard') }}" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button>Discard pages</button></form>
+{% endif %}
+{% endif %}
+
+<h2>Your scans <small>{{ folder }}</small></h2>
+<table>
+  <thead><tr><th>File</th><th>Time</th><th class="num">Size</th></tr></thead>
+  <tbody>
+  {% for f in files %}
+    <tr><td><a href="{{ url_for('scan_file', name=f.name) }}" target="_blank">{{ f.name }}</a>{% if f.name == session.scan_last %} <span class="badge ok">new</span>{% endif %}</td>
+      <td>{{ f.time }}</td><td class="num">{{ (f.size / 1024)|round|int }} KB</td></tr>
+  {% else %}
+    <tr><td colspan="3" class="empty">No scans yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

@@ -29,6 +29,9 @@ name and IP and the fingerprint of the dashboard's HTTPS certificate.
    - removes printers that changed on the server
    - adds the printers for all users, and the IPP printers with Windows' own driver
    - sets the default printer and the scan drive
+   - installs `printsrv-agent.ps1` (built into the exe) in `C:\ProgramData\VCL-Printers\agent`:
+     hourly self-repair of the print settings, print problem reports to the dashboard, new-scan
+     notices, Start menu / desktop shortcuts ([docs/print-reports.md](../../docs/print-reports.md))
    - removes old printers that print straight to the same copier, past the server. They are
      found by IP address, driver or model number, and each one is removed only after its printsrv
      printer works. A box in the window lets you keep them.

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Report {{ rep.pc }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('reports') }}">&larr; PC reports</a> · <a href="{{ url_for('reports', pc=rep.pc) }}">all reports of {{ rep.pc }}</a></p>
+<h1>{{ rep.pc }} <small>{{ rep.time }} · {{ rep.ip }} · {{ rep.mode }}</small></h1>
+
+<table class="narrow">
+  <tr><th>Windows user</th><td>{{ rep.user }}{% if rep.upn %} ({{ rep.upn }}){% endif %}</td></tr>
+  <tr><th>Joined</th><td>{{ rep.joined }}{% if rep.mdm %} · managed by Intune{% endif %}</td></tr>
+  <tr><th>Problems found</th><td>{% for p in rep.problems %}<span class="badge {{ 'ok' if p.startswith('repaired') else 'bad' }}">{{ p }}</span> {% else %}<span class="badge ok">none</span>{% endfor %}</td></tr>
+</table>
+
+<h2>What the problems mean</h2>
+<ul>
+  {% set all = rep.problems|join(' ') %}
+  {% if 'print settings' in all or 'repaired' in all %}<li><strong>Print settings changed or removed</strong>: something on the PC (usually an Intune/Group Policy) removed the settings printsrv needs, e.g. <code>RpcUseNamedPipeProtocol</code>. Without it Windows 11 cannot hand jobs to the server and they stay "pending". The background check puts them back every hour; to stop it for good, add the same values to the Intune printer policy (docs/print-reports.md).</li>{% endif %}
+  {% if 'cannot log in' in all %}<li><strong>Login</strong>: this Windows user has no (or a wrong) saved printsrv login. Entra ID / Microsoft-account users must save it themselves: <code>save-login.bat</code> (not as administrator), or run printsrv-setup.exe while signed in as that person.</li>{% endif %}
+  {% if 'does not work on this PC' in all %}<li><strong>Name</strong>: the PC cannot find the server by name (LLMNR/NetBIOS switched off, often by Intune). Add the server to the office DNS / router, or run setup again so the printers use the IP.</li>{% endif %}
+  {% if 'stuck' in all %}<li><strong>Stuck job</strong>: the job is still on the PC. Check the points above; the Samba log and the "jobs stuck on the server" list below show whether the server saw it.</li>{% endif %}
+  {% if 'spooler' in all %}<li><strong>Spooler</strong>: the Windows print service was stopped; the background check starts it again.</li>{% endif %}
+</ul>
+
+<h2>Report from the PC</h2>
+<div class="card wide"><pre>{{ rep.text }}</pre></div>
+
+<h2>On the server: jobs from {{ rep.ip }} <small>2 days before the report</small></h2>
+<table>
+  <thead><tr><th>Time</th><th>Printer</th><th>printsrv user</th><th>Document</th><th class="num">Pages</th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr><td>{{ j.time.strftime('%d %b %H:%M') }}</td><td>{{ j.printer }}</td><td>{{ j.user }}</td><td class="doc">{{ j.title }}</td><td class="num">{{ j.pages }}</td></tr>
+  {% else %}
+    <tr><td colspan="5" class="empty">No jobs from this PC reached the printers in that time.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>On the server: Samba log for this PC <small>logins and printing, newest last</small></h2>
+{% if samba %}
+<div class="card wide"><pre>{% for l in samba %}{{ l }}
+{% endfor %}</pre></div>
+{% else %}
+<p class="empty">Nothing in Samba's log for {{ rep.ip }} / {{ rep.pc|lower }} (failed logins are logged after the server update with this feature).</p>
+{% endif %}
+
+{% if orphans %}
+<h2>On the server: jobs stuck in Samba</h2>
+<table class="narrow">
+  <thead><tr><th>Since</th><th>printsrv user</th><th class="num">Size</th></tr></thead>
+  <tbody>
+  {% for o in orphans %}
+    <tr{% if o.owner == owner_hint %} class="hl"{% endif %}><td>{{ o.time }}</td><td>{{ o.owner }}</td><td class="num">{{ (o.size / 1024)|round|int }} KB</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -132,6 +132,10 @@ def op_add(req):
         run(["useradd", "-M", "-N", "-g", "printusers", "-d", "/nonexistent",
              "-s", "/usr/sbin/nologin", "-c", full, user])
     set_samba_password(user, pw, new=True)
+    try:
+        scanadm.user_folder(user)   # \\server\scan\users\<user> (scan page, copier address book)
+    except OSError as e:
+        log(f"scan folder for {user}: {e}")
     log(f"added {user} ({full}) by {req.get('by', '?')}")
     return {"message": f"User {user} created."}
 
@@ -186,8 +190,10 @@ OPS = {"list": op_list, "add": op_add, "passwd": op_passwd,
 # Printer operations (Printers > Add printer) live in printeradm.py next to this file.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import printeradm  # noqa: E402
+import scanadm  # noqa: E402  (scan from the PC: dashboard > Scanners, /scan page)
 
 OPS.update(printeradm.OPS)
+OPS.update(scanadm.OPS)
 
 
 def main():

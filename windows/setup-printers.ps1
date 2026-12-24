@@ -467,6 +467,13 @@ if ($ScanDrive) {
   Say-OK "every user gets ${ScanDrive}: = $unc after signing out and in again"
 }
 
+# --- Print problem reports + hourly self-repair (docs/print-reports.md) -------------
+$agent = Join-Path $PSScriptRoot "printsrv-agent.ps1"
+if (Test-Path $agent) {
+  Say-Step "Print problem reports and self-repair (background check)"
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $agent -Install | ForEach-Object { Write-Host "  $_" }
+}
+
 # --- Result -----------------------------------------------------------------
 Write-Host ""
 Remove-Item -Path $flag -ErrorAction SilentlyContinue

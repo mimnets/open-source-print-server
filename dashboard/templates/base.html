@@ -16,6 +16,8 @@
     <a href="{{ url_for('printers') }}" class="{{ 'active' if page == 'printers' }}">Printers</a>
     <a href="{{ url_for('usage_report') }}" class="{{ 'active' if page == 'usage' }}">Usage</a>
     <a href="{{ url_for('users') }}" class="{{ 'active' if page == 'users' }}">Users</a>
+    <a href="{{ url_for('reports') }}" class="{{ 'active' if page == 'reports' }}">PC reports</a>
+    <a href="{{ url_for('scan_admin') }}" class="{{ 'active' if page == 'scanners' }}">Scanners</a>
     <a href="{{ url_for('setup') }}" class="{{ 'active' if page == 'setup' }}">Setup</a>
   </nav>
   <form method="post" action="{{ url_for('logout') }}" class="logout">

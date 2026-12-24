@@ -128,6 +128,9 @@ ping printsrv
 - Notepad থেকে একটা টেস্ট পেজ প্রিন্ট করুন।
 - ড্যাশবোর্ডে: **Jobs**-এ জবটা দেখা যাবে, **Usage**-এ পেজ গোনা হবে।
 - File Explorer-এ `S:` খুলুন (স্ক্যান ফোল্ডার)।
+- Start menu → **printsrv** → **Printing problem - send report to IT**: রিপোর্টটা ড্যাশবোর্ডের
+  **PC reports**-এ দেখা যাবে ([docs/print-reports.md](../../docs/print-reports.md))।
+- ডেস্কটপের **Scan (printsrv)** আইকন: কপিয়ার পারলে PC থেকেই স্ক্যান ([docs/scanning.md](../../docs/scanning.md))।
 
 ### ২.৪ কোনো প্রিন্টার যোগ না হলে: হাতে যোগ করুন
 সেটআপ নিজে প্রতিটি প্রিন্টার যোগ করে, আর Windows রাজি না হলে পরের পদ্ধতি চেষ্টা করে।

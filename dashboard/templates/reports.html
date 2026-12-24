@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}PC reports{% endblock %}
+{% block content %}
+<h1>PC reports <small>printing problems found on the PCs, newest first</small></h1>
+<p class="muted">Sent by the PCs themselves: automatically when the background check finds a problem
+(at most once an hour), or by the person with Start menu &gt; printsrv &gt; <em>Printing problem - send report to IT</em>.
+Guide: <a href="https://github.com/mimnets/open-source-print-server/blob/main/docs/print-reports.md" target="_blank" rel="noopener">docs/print-reports.md</a>.
+{% if pc %} Showing only <strong>{{ pc }}</strong> — <a href="{{ url_for('reports') }}">show all</a>.{% endif %}</p>
+
+{% if orphans %}
+<h2>Jobs stuck on the server <small>Samba received them from a PC but never passed them to the printer queue</small></h2>
+<table class="narrow">
+  <thead><tr><th>Since</th><th>printsrv user</th><th class="num">Size</th><th>File in {{ '/var/spool/samba' }}</th></tr></thead>
+  <tbody>
+  {% for o in orphans %}
+    <tr><td>{{ o.time }}</td><td>{{ o.owner }}</td><td class="num">{{ (o.size / 1024)|round|int }} KB</td><td><small>{{ o.name }}</small></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="muted">Usually a transfer from the PC that broke off (PC asleep, Wi-Fi lost). The person prints again;
+the file can be deleted on the server.</p>
+{% endif %}
+
+<h2>Reports</h2>
+<table>
+  <thead><tr><th>Time</th><th>PC</th><th>Windows user</th><th>Joined</th><th>Sent</th><th>Problems found</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td><a href="{{ url_for('report_view', rid=r.id) }}">{{ r.time }}</a></td>
+      <td><a href="{{ url_for('reports', pc=r.pc) }}">{{ r.pc }}</a><br><small class="muted">{{ r.ip }}</small></td>
+      <td>{{ r.user }}{% if r.upn %}<br><small class="muted">{{ r.upn }}</small>{% endif %}</td>
+      <td><small>{{ r.joined }}{% if r.mdm %} · Intune{% endif %}</small></td>
+      <td><small>{{ r.mode }}</small></td>
+      <td>{% for p in r.problems %}<span class="badge {{ 'ok' if p.startswith('repaired') else 'bad' }}">{{ p }}</span> {% else %}<span class="badge ok">none</span>{% endfor %}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="empty">No reports yet. PCs send them after printsrv-setup.exe has run on them.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

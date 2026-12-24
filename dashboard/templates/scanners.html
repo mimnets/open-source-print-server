@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Scanners{% endblock %}
+{% block content %}
+<h1>Scanners <small>scan from the PC: staff click Scan on {{ request.host_url }}scan</small></h1>
+<p class="muted">The server starts the scan on the copier over the network (eSCL/AirScan or WSD), so PCs and
+Macs need no scanner driver. The PDF lands in <code>\\{{ server_name }}\scan\users\&lt;name&gt;</code> (drive S:).
+Guide: <a href="https://github.com/mimnets/open-source-print-server/blob/main/docs/scanning.md" target="_blank" rel="noopener">docs/scanning.md</a>.</p>
+
+<h2>Scanners on the scan page</h2>
+<table>
+  <thead><tr><th>Name</th><th>Copier</th><th>Protocol</th><th>Can do</th><th></th></tr></thead>
+  <tbody>
+  {% for s in scanners %}
+    <tr><td><strong>{{ s.name }}</strong></td><td>{{ s.ip }}<br><small class="muted">{{ s.url }}</small></td>
+      <td>{{ s.proto|upper }}</td>
+      <td><small>{{ (s.sources or [])|join(', ') }} · {{ (s.modes or [])|join(', ') }} · {{ (s.resolutions or [])|join('/') }} dpi</small></td>
+      <td><form method="post" action="{{ url_for('scan_admin_remove', name=s.name) }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button>Remove</button></form></td></tr>
+  {% else %}
+    <tr><td colspan="5" class="empty">None yet. Check the copiers below, then add the ones that can scan.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>1. Which copiers can scan from the PC?</h2>
+<form method="post" action="{{ url_for('scan_admin_check') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  {% for c in copiers %}<input type="hidden" name="ip" value="{{ c.ip }}">{% endfor %}
+  <button>Check all copiers ({{ copiers|map(attribute='ip')|join(', ') }})</button> <small class="muted">takes up to 10 seconds per copier</small>
+</form>
+{% if checks %}
+<table class="narrow">
+  <thead><tr><th>Copier</th><th>eSCL / AirScan</th><th>WSD scan</th><th>Result</th></tr></thead>
+  <tbody>
+  {% for c in copiers if c.ip in checks %}{% set r = checks[c.ip] %}
+    <tr><td>{{ c.name }}<br><small class="muted">{{ c.ip }}</small></td>
+      {% if r.error %}<td colspan="3"><span class="badge bad">{{ r.error }}</span></td>{% else %}
+      <td>{{ r.escl or 'no' }}</td><td>{{ r.wsd or ('scanner, no address' if r.wsd_scan else 'no') }}</td>
+      <td>{% if r.escl or r.wsd %}<span class="badge ok">can scan from the PC</span>
+        {% else %}<span class="badge warn">not offered</span><br><small>Turn on "WSD scan" (sometimes "WSD scanner" or "Web services")
+        or "AirPrint / eSCL" in the copier's web settings, then check again. Older models without it: scan to folder
+        (pick the person's own folder <code>users\&lt;name&gt;</code> on the copier).</small>{% endif %}</td>{% endif %}</tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>2. Add a scanner</h2>
+<form method="post" action="{{ url_for('scan_admin_add') }}" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Name <input name="name" placeholder="Toshiba" required pattern="[A-Za-z0-9][A-Za-z0-9_-]*"></label>
+  <label>Copier IP <input name="ip" placeholder="192.168.1.26" required list="copier-ips"></label>
+  <datalist id="copier-ips">{% for c in copiers %}<option value="{{ c.ip }}">{{ c.name }}</option>{% endfor %}</datalist>
+  <button>Add</button> <small class="muted">reads the copier's settings (up to a minute)</small>
+</form>
+
+<h2>3. Tell the staff</h2>
+<p>Open <code>{{ request.host_url }}scan</code>, or the <strong>Scan (printsrv)</strong> icon on the desktop
+(printsrv-setup.exe adds it), sign in with the printsrv login, put the paper on the copier glass, click <strong>Scan</strong>.
+After setup, Windows shows a notice when a new scan arrives in their folder.</p>
+{% endblock %}

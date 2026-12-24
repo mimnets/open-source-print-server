@@ -69,6 +69,7 @@ PKGS=(
   samba samba-common-bin smbclient tdb-tools
   avahi-daemon libnss-mdns
   ufw snmp logrotate openssl
+  sane-utils sane-airscan img2pdf
   python3-yaml python3-cups python3-flask python3-werkzeug gunicorn
 )
 missing=()
@@ -180,6 +181,11 @@ for a in x64 W32X86 color; do
 done
 install -d -m 2775 -o root -g printusers "$SCAN_DIR"
 for d in ${SCAN_SUBDIRS:-}; do install -d -m 2775 -o root -g printusers "$SCAN_DIR/$d"; done
+# Scan from the PC (dashboard /scan) + copier address book: one folder per print user
+# (scan\users\<name>), and the copiers added on the dashboard (Scanners) for SANE.
+gid=$(getent group printusers | cut -d: -f3)
+python3 -I "$REPO/server/scanadm.py" $(awk -F: -v g="$gid" '$4==g && $3>=1000 {print $1}' /etc/passwd)
+install -d -m 0700 /var/lib/vcl-scan
 ok "print\$ = /var/lib/samba/printers, scan = $SCAN_DIR${SCAN_SUBDIRS:+ (subfolders: $SCAN_SUBDIRS)}"
 
 if ! id "$SCAN_ACCOUNT" >/dev/null 2>&1; then

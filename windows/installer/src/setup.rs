@@ -1265,6 +1265,39 @@ fn set_scan_drive(cfg: &Config, target: &str, r: &mut Reporter) {
     }
 }
 
+/// printsrv-agent.ps1 (built into this program): print problem reports for IT, the hourly
+/// self-repair of the print settings, new-scan notices, Start menu / desktop shortcuts.
+/// See docs/print-reports.md. Not a printer problem when it fails (warning only).
+fn install_agent(cfg: &Config, r: &mut Reporter) {
+    r.step("Print problem reports and self-repair (background check)");
+    let dir = Path::new(LOG_DIR).join("agent");
+    let script = dir.join("printsrv-agent.ps1");
+    let ini = format!(
+        "server={}\r\nip={}\r\ndashboard_port={}\r\ncert_sha256={}\r\n",
+        cfg.server, cfg.ip, cfg.port, cfg.cert
+    );
+    let written = fs::create_dir_all(&dir)
+        .and_then(|_| fs::write(&script, include_str!("../../printsrv-agent.ps1")))
+        .and_then(|_| fs::write(dir.join("site.ini"), ini));
+    if let Err(e) = written {
+        r.warn(format!("not installed: {e}"));
+        return;
+    }
+    let res = win::run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &script.to_string_lossy(), "-Install"],
+        90,
+    );
+    for line in res.output.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line.contains("FAILED") { r.warn(line) } else { r.log_only(line) }
+    }
+    if res.code == Some(0) && !res.output.contains("FAILED") {
+        r.ok("installed: Start menu > printsrv > \"Printing problem - send report to IT\", desktop \"Scan (printsrv)\"");
+    } else if res.code != Some(0) {
+        r.warn(format!("not fully installed (exit {:?}) - see the log", res.code));
+    }
+}
+
 fn active_setup(id: &str, title: &str, stub: &str) -> std::io::Result<()> {
     let (k, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(format!(r"SOFTWARE\Microsoft\Active Setup\Installed Components\{id}"))?;
@@ -1345,6 +1378,7 @@ pub fn run_setup(
     }
 
     vendor_status(cfg, target, r);
+    install_agent(cfg, r);
 
     let _ = fs::remove_file(&flag);
     let failures = r.failures;

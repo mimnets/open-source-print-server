@@ -129,6 +129,9 @@ Without the .exe: right-click `setup-printers.bat` → **Run as administrator** 
 - Print a test page from Notepad.
 - On the dashboard: **Jobs** shows the job, **Usage** counts the pages.
 - Open `S:` in File Explorer (scan folder).
+- Start menu → **printsrv** → **Printing problem - send report to IT**: the report appears on the
+  dashboard under **PC reports** ([docs/print-reports.md](../../docs/print-reports.md)).
+- Desktop icon **Scan (printsrv)**: scan from the PC, if the copier can ([docs/scanning.md](../../docs/scanning.md)).
 
 ### 2.4 If a printer is not added: add it by hand
 The setup adds each printer automatically and tries the next way if Windows refuses.

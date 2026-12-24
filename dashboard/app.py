@@ -379,7 +379,7 @@ STATE_DIR = os.environ.get("STATE_DIRECTORY", "/var/lib/vcl-printdash")
 CHECKLIST_FILE = os.path.join(STATE_DIR, "checklist.json")
 USERADM_SOCKET = "/run/vcl-useradm.sock"
 WINDOWS_FILES = ["setup-printers.bat", "setup-printers.ps1", "reset-printers.bat", "save-login.bat",
-                 "check-printers.bat", "check-printers.ps1"]
+                 "check-printers.bat", "check-printers.ps1", "printsrv-agent.ps1"]
 WINDOWS_EXE = "printsrv-setup.exe"
 
 # Rollout steps. auto: checked live by the dashboard; manual: ticked by the admin.
@@ -1035,6 +1035,286 @@ def api_user_add():
     return res
 
 
+# ---------------------------------------------------------------- PC reports (windows/printsrv-agent.ps1)
+REPORT_DIR = os.path.join(STATE_DIR, "pc-reports")
+REPORT_MAX = 512 * 1024
+REPORT_KEEP = 1000
+REPORT_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+_last_report = {}   # IP -> time of its last report (per gunicorn worker: enough to stop a flood)
+
+
+def _short(value, n):
+    return re.sub(r"[\x00-\x1f\x7f]", " ", str(value or "")).strip()[:n]
+
+
+@app.route("/api/pc-report", methods=["POST"])
+def api_pc_report():
+    """Public (office network, like /api/pc-setup): a PC sends its printing report.
+    Only the dashboard login can read the reports (page PC reports)."""
+    api_client_only()
+    if (request.content_length or 0) > REPORT_MAX:
+        return {"ok": False, "error": "report too big"}, 413
+    ip = request.remote_addr or "?"
+    now = time.time()
+    if now - _last_report.get(ip, 0) < 20:
+        return {"ok": False, "error": "too many reports from this PC - try again in a minute"}, 429
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "no report"}, 400
+    _last_report[ip] = now
+    problems = data.get("problems") or []
+    problems = [problems] if isinstance(problems, str) else list(problems)
+    rid = dt.datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+    rep = {"id": rid, "time": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "ip": ip,
+           "pc": _short(data.get("pc"), 64), "user": _short(data.get("user"), 120),
+           "upn": _short(data.get("upn"), 120), "joined": _short(data.get("joined"), 120),
+           "mdm": bool(data.get("mdm")), "mode": _short(data.get("mode"), 40),
+           "problems": [_short(p, 300) for p in problems[:30]],
+           "text": str(data.get("text") or "")[:REPORT_MAX]}
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    with open(os.path.join(REPORT_DIR, rid + ".json"), "w", encoding="utf-8") as f:
+        json.dump(rep, f)
+    for old in sorted(os.listdir(REPORT_DIR), reverse=True)[REPORT_KEEP:]:
+        try:
+            os.remove(os.path.join(REPORT_DIR, old))
+        except OSError:
+            pass
+    return {"ok": True, "id": rid}
+
+
+def load_report(rid):
+    if not REPORT_ID.match(rid):
+        abort(404)
+    try:
+        with open(os.path.join(REPORT_DIR, rid + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        abort(404)
+
+
+@app.route("/reports")
+@login_required
+def reports():
+    rows = []
+    try:
+        names = sorted((n for n in os.listdir(REPORT_DIR) if n.endswith(".json")), reverse=True)[:300]
+    except OSError:
+        names = []
+    for n in names:
+        try:
+            with open(os.path.join(REPORT_DIR, n), encoding="utf-8") as f:
+                r = json.load(f)
+            r.pop("text", None)
+            rows.append(r)
+        except (OSError, ValueError):
+            continue
+    pc = request.args.get("pc", "")
+    if pc:
+        rows = [r for r in rows if r.get("pc") == pc]
+    return render_template("reports.html", page="reports", rows=rows, pc=pc,
+                           orphans=samba_orphan_jobs())
+
+
+SAMBA_SPOOL = "/var/spool/samba"
+SAMBA_LOG_DIR = "/var/log/samba"
+SAMBA_INTERESTING = re.compile(r"NT_STATUS|auth|denied|fail|refus|error|spoolss|print", re.I)
+
+
+def samba_orphan_jobs(min_age_minutes=10):
+    """Jobs Samba received from a PC but never handed to CUPS (the PC shows them as pending,
+    the server queue is empty). Usually a transfer that broke off."""
+    import pwd
+    out = []
+    try:
+        entries = list(os.scandir(SAMBA_SPOOL))
+    except OSError:
+        return out
+    now = time.time()
+    for e in entries:
+        try:
+            st = e.stat()
+        except OSError:
+            continue
+        if e.is_file() and now - st.st_mtime > min_age_minutes * 60:
+            try:
+                owner = pwd.getpwuid(st.st_uid).pw_name
+            except KeyError:
+                owner = str(st.st_uid)
+            out.append({"name": e.name, "owner": owner, "size": st.st_size,
+                        "time": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+    return sorted(out, key=lambda o: o["time"], reverse=True)
+
+
+def samba_log_lines(names, n=60):
+    """Interesting lines of Samba's per-PC logs (log.<ip>, log.<pc name>), newest last."""
+    lines = []
+    for name in names:
+        name = name.lower()
+        if not name or not re.fullmatch(r"[a-z0-9._-]+", name):
+            continue
+        path = os.path.join(SAMBA_LOG_DIR, "log." + name)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()[-400000:]
+        except OSError:
+            continue
+        # Samba writes "[time, level] source" then the message on the next line(s)
+        for block in re.split(r"\n(?=\[\d{4}/)", text):
+            if SAMBA_INTERESTING.search(block) and "process_usershare_file" not in block:
+                lines.append(f"log.{name}: " + " ".join(block.split()))
+    return lines[-n:]
+
+
+@app.route("/reports/<rid>")
+@login_required
+def report_view(rid):
+    rep = load_report(rid)
+    t = dt.datetime.strptime(rep["time"], "%Y-%m-%d %H:%M:%S").astimezone()
+    jobs = [j for j in usage.load_jobs(t - dt.timedelta(days=2), t + dt.timedelta(hours=1))
+            if j.get("host") == rep["ip"]][:40]
+    owner_hint = rep.get("user", "").split("\\")[-1].lower()
+    return render_template("report_view.html", page="reports", rep=rep, jobs=jobs,
+                           samba=samba_log_lines([rep["ip"], rep.get("pc", "")]),
+                           orphans=samba_orphan_jobs(), owner_hint=owner_hint)
+
+
+# ---------------------------------------------------------------- scan from the PC (server/scanadm.py)
+@app.route("/scanners")
+@login_required
+def scan_admin(checks=None):
+    res = useradm("scan_list")
+    if not res.get("ok"):
+        flash(res.get("error", "error"), "error")
+    copiers = []
+    for p in all_printers():
+        host = urlsplit(real_uri(str(p.get("uri") or ""))).hostname or ""
+        if re.fullmatch(r"[0-9.]+", host) and host not in [c["ip"] for c in copiers]:
+            copiers.append({"name": str(p["name"]), "ip": host})
+    return render_template("scanners.html", page="scanners", scanners=res.get("scanners", []),
+                           copiers=copiers, checks=checks)
+
+
+@app.route("/scanners/check", methods=["POST"])
+@login_required
+def scan_admin_check():
+    check_csrf()
+    checks = {}
+    for ip in request.form.getlist("ip")[:10]:
+        res = useradm("scan_probe", timeout=30, ip=ip)
+        checks[ip] = res.get("probe") if res.get("ok") else {"error": res.get("error")}
+    return scan_admin(checks=checks)
+
+
+@app.route("/scanners/add", methods=["POST"])
+@login_required
+def scan_admin_add():
+    check_csrf()
+    res = useradm("scan_add", timeout=120, name=request.form.get("name", ""), ip=request.form.get("ip", ""))
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("scan_admin"))
+
+
+@app.route("/scanners/<name>/remove", methods=["POST"])
+@login_required
+def scan_admin_remove(name):
+    check_csrf()
+    res = useradm("scan_remove", name=name)
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("scan_admin"))
+
+
+SCAN_SIZES = ["A4", "A3", "A5", "Letter", "Legal", "full"]
+
+
+@app.route("/scan")
+def scan_page():
+    """Public page: staff sign in with their printsrv login (the same as for printing)."""
+    user = session.get("scan_user")
+    if not user:
+        return render_template("scan_login.html", page="scan")
+    scanners = useradm("scan_list").get("scanners", [])
+    pending = useradm("scan_pending", username=user).get("pages", 0)
+    files = useradm("scan_files", username=user)
+    return render_template("scan.html", page="scan", user=user, scanners=scanners, pending=pending,
+                           files=files.get("files", []), folder=files.get("folder", ""),
+                           sizes=SCAN_SIZES, opts=session.get("scan_opts", {}))
+
+
+@app.route("/scan/login", methods=["POST"])
+def scan_login():
+    check_csrf()
+    res = useradm("scan_login", username=request.form.get("username", ""),
+                  password=request.form.get("password", ""))
+    if res.get("ok"):
+        session["scan_user"] = res["user"]
+    else:
+        time.sleep(1)
+        flash("Wrong printsrv username or password (the same login as for printing).", "error")
+    return redirect(url_for("scan_page"))
+
+
+@app.route("/scan/logout", methods=["POST"])
+def scan_logout():
+    check_csrf()
+    session.pop("scan_user", None)
+    return redirect(url_for("scan_page"))
+
+
+def scan_user_required():
+    check_csrf()
+    user = session.get("scan_user")
+    if not user:
+        abort(redirect(url_for("scan_page")))
+    return user
+
+
+@app.route("/scan/page", methods=["POST"])
+def scan_do_page():
+    user = scan_user_required()
+    opts = {k: request.form.get(k, "") for k in ("scanner", "mode", "resolution", "source", "size")}
+    session["scan_opts"] = opts
+    res = useradm("scan_page", timeout=190, username=user, **opts)
+    if res.get("ok"):
+        flash(f"Scanned {res['new']} page(s). Put the next page on the copier and scan again, "
+              f"or click Save as PDF.", "ok")
+    else:
+        flash(res.get("error", "error"), "error")
+    return redirect(url_for("scan_page"))
+
+
+@app.route("/scan/finish", methods=["POST"])
+def scan_do_finish():
+    user = scan_user_required()
+    res = useradm("scan_finish", timeout=130, username=user)
+    if res.get("ok"):
+        flash(f"Saved {res['file']} ({res['pages']} page(s)).", "ok")
+        session["scan_last"] = res["file"]
+    else:
+        flash(res.get("error", "error"), "error")
+    return redirect(url_for("scan_page"))
+
+
+@app.route("/scan/discard", methods=["POST"])
+def scan_do_discard():
+    user = scan_user_required()
+    res = useradm("scan_discard", username=user)
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("scan_page"))
+
+
+@app.route("/scan/file/<name>")
+def scan_file(name):
+    user = session.get("scan_user")
+    if not user:
+        return redirect(url_for("scan_page"))
+    res = useradm("scan_get", username=user, file=name)
+    if not res.get("ok"):
+        abort(404)
+    import base64
+    return Response(base64.b64decode(res["data"]), mimetype="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{name}"'})
+
+
 @app.route("/download/driver-upload.zip")
 @login_required
 def download_driver_upload():
@@ -1097,6 +1377,8 @@ def download_windows():
             "4. People who sign in with a Microsoft/Entra account or a PIN: they double-click\r\n"
             "   save-login.bat themselves (NOT as administrator) and type their print login.\r\n"
             "5. Sign out and in again: drive S: shows the scan folder.\r\n"
+            "6. Printing problem? Start menu > printsrv > 'Printing problem - send report to IT'.\r\n"
+            "   Scanning from the PC: desktop icon 'Scan (printsrv)'.\r\n"
             "\r\n"
             "Guides (server install, PCs, drivers, troubleshooting):\r\n"
             "https://github.com/mimnets/open-source-print-server#readme\r\n"
