@@ -314,7 +314,9 @@ function Install-Agent {
     if (Test-Path $ini) { Copy-Item $ini (Join-Path $dest 'site.ini') -Force }
   }
   # SYSTEM runs the script from here: only administrators may change it, users may read it.
-  & icacls.exe $dest /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /Q | Out-Null
+  # The folder gets the rights; the files inside inherit them (OI/CI flags are for folders only).
+  & icacls.exe $dest /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
+  & icacls.exe "$dest\*" /reset /T /Q | Out-Null
   $script = Join-Path $dest 'printsrv-agent.ps1'
   $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
   $psArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`""

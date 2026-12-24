@@ -174,11 +174,32 @@ The dashboard **Setup** page shows the last scan received per folder.
 - Some copiers send a subfolder typed into the share box as part of the share name. Put only
   `scan` in the share field and the subfolder in the separate *directory* field.
 
-**Scan to my folder / scan from the PC:** every print user has a folder `scan\users\<name>`.
-Add an address-book entry per person on the copier (folder `users\<name>`), and/or set up
-**dashboard → Scanners** so staff can start a scan from the browser (desktop icon
-**Scan (printsrv)**, page `https://SERVER-IP:8631/scan`). Windows shows a notice when a new scan
-arrives. Which copiers can do it, and how: [docs/scanning.md](docs/scanning.md).
+### Scan to my folder (any copier)
+
+Every print user has their own folder `scan\users\<name>` (drive `S:\users\<name>`). It is made by
+install.sh and whenever a user is added on the dashboard. On the copier's web page, add one
+address-book entry per person: type SMB/folder, host `SERVER-IP`, share `scan`, folder
+`users\<name>`, user `scanner`. The person picks their own name on the copier and presses Start.
+On PCs set up with `printsrv-setup.exe`, Windows shows a **New scan** notice; click it to open the file.
+
+### Scan from the PC (copiers with eSCL/AirScan or WSD scan)
+
+The server starts the scan on the copier over the network. PCs and Macs need no scanner driver.
+
+IT, once (dashboard → **Scanners**):
+1. **Check all copiers**: shows per copier whether it can scan from the PC. "Not offered": turn on
+   *WSD scan* (or *AirPrint / eSCL*) in the copier's web settings and check again.
+2. **Add a scanner**: a name (e.g. `Toshiba`) and the copier's IP. The server reads what it can do
+   (glass/feeder, colour/gray, dpi).
+
+Staff (desktop icon **Scan (printsrv)**, added by `printsrv-setup.exe`, or `https://SERVER-IP:8631/scan`):
+1. Sign in with the printsrv login (the same as for printing). The first time, the browser warns
+   about the certificate: **Advanced → Continue**.
+2. Put the page on the copier glass, choose colour, quality and paper, click **Scan** (about
+   20 seconds per page). Repeat for more pages.
+3. Click **Save as PDF**. The PDF is in `S:\users\<name>` and under *Your scans*.
+
+Details, tested copiers and troubleshooting: [docs/scanning.md](docs/scanning.md).
 
 ## 9. PCs and Macs
 
@@ -228,11 +249,6 @@ To bring PCs that already have the printers to the server's defaults, run **Set 
 Good to know:
 - **Old printers that print straight to a copier** (past the server, pages not counted) are listed
   and removed after setup, once the same printer works through printsrv. Untick the box to keep them.
-- **Print problem reports and self-repair**: setup also installs a background check (Task
-  Scheduler `\printsrv\`). Every hour it puts back the print settings printsrv needs if a policy
-  (e.g. Intune) removed them, and it sends a report to **dashboard → PC reports** when printing
-  fails on that PC. People can send one themselves: Start menu → **printsrv** → **Printing problem
-  - send report to IT**. Guide: [docs/print-reports.md](docs/print-reports.md).
 - **Running the installer again is always safe.** It never adds a printer twice. If the last run
   did not finish, it cleans up first (box *Remove the old printsrv setup first*).
 - **One downloaded ZIP works for all PCs** (e.g. on a USB stick). The installer always gets the
@@ -241,6 +257,30 @@ Good to know:
 - **Without the .exe:** right-click `setup-printers.bat` → **Run as administrator**: the same
   steps in a text window. `reset-printers.bat` cleans up and sets up fresh. `check-printers.bat`
   (no admin) shows ALL OK or what is missing.
+
+### Print problem reports and self-repair (Windows)
+
+For "I printed, nothing came out, Windows says the job is pending, but the server queue is empty".
+`printsrv-setup.exe` (and `setup-printers.bat`) installs a helper on every PC
+(`C:\ProgramData\VCL-Printers\agent`, tasks in Task Scheduler → `\printsrv\`):
+
+| What | When | Does |
+|---|---|---|
+| self-repair (SYSTEM) | at startup, every hour, after a print error | puts back the print settings printsrv needs (e.g. `RpcUseNamedPipeProtocol`, Point and Print) when a policy such as Intune removed them; starts the spooler |
+| automatic report (signed-in person) | after sign-in, every hour, after a print error | sends a report to the dashboard **only when it finds a problem**, at most once an hour |
+| Start menu → **printsrv** → **Printing problem - send report to IT** | when the person clicks it | checks the PC, shows what it found, sends the report (a copy stays in `%LOCALAPPDATA%\printsrv-agent`) |
+
+IT reads them on the dashboard → **PC reports**:
+1. One line per report: PC, Windows user (with the Entra ID sign-in name), Entra ID/domain/local,
+   Intune yes/no, the problems found (red) or what was repaired (green).
+2. Click a report: the whole check from the PC (saved login, stuck jobs, print settings, name
+   lookup, Windows print/SMB errors), what the problems mean, and the server's side: jobs from
+   that PC, failed logins in Samba's log, jobs stuck in Samba.
+3. Fix it with the table in [docs/print-reports.md](docs/print-reports.md). The most common:
+   - *print settings changed or removed*: an Intune printer policy. The hourly repair puts them
+     back. To stop it for good, set the same values in Intune (listed in the guide).
+   - *cannot log in*: Entra ID / Microsoft-account users have no saved printsrv login. They
+     double-click `save-login.bat` (not as administrator), or run setup signed in as themselves.
 
 ### Mac
 
@@ -327,6 +367,12 @@ Extract All করুন, তারপর `printsrv-setup.exe`-এ ডাবল-
 **Copy** → Terminal-এ paste করে Enter।
 প্রিন্টারের ড্রাইভার না থাকলে বা Mac থেকে প্রিন্ট না হলে: Printers → **Edit** (ফ্রি driver pack, নির্মাতার
 Linux driver আপলোড, ডিফল্ট সেটিং) — বিস্তারিত: [docs/printer-drivers.md](docs/printer-drivers.md)।
+প্রিন্ট দিলে কিছু বের হয় না, PC-তে জব "pending" দেখায় কিন্তু সার্ভারের queue খালি: ড্যাশবোর্ড →
+**PC reports**-এ সেই PC-র রিপোর্ট দেখুন (PC নিজেই পাঠায়, অথবা Start menu → printsrv →
+*Printing problem - send report to IT*) — [docs/print-reports.md](docs/print-reports.md)।
+PC থেকে স্ক্যান: ড্যাশবোর্ড → **Scanners**-এ কপিয়ার যোগ করুন; কর্মীরা ডেস্কটপের **Scan (printsrv)**
+আইকনে printsrv লগইন দিয়ে **Scan** → **Save as PDF**; ফাইল যায় `S:\users\<নাম>`-এ —
+[docs/scanning.md](docs/scanning.md)।
 পরে সার্ভার আপডেট করতে: `sudo /opt/printsrv/server/update.sh` (একটাই কমান্ড)।
 
 ---
