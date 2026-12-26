@@ -360,6 +360,11 @@ function Install-Agent {
   foreach ($p in (Join-Path $menu 'Scan (printsrv).url'), (Join-Path $env:PUBLIC 'Desktop\Scan (printsrv).url')) {
     Set-Content -Path $p -Value $scanUrl -Encoding ASCII
   }
+  # A running Explorer keeps showing the old icon of a changed shortcut: tell it to refresh
+  try {
+    Add-Type -Namespace Printsrv -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, System.IntPtr a, System.IntPtr b);'
+    [Printsrv.Shell]::SHChangeNotify(0x08000000, 0x1000, [IntPtr]::Zero, [IntPtr]::Zero)
+  } catch { }
   'shortcuts: Start menu > printsrv, desktop "Scan (printsrv)"'
 }
 

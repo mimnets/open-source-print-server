@@ -144,19 +144,24 @@ pub struct App {
     #[nwg_control(parent: tab_setup, text: "Reset printing preferences (server defaults)", size: (362, 26), position: (460, 592), font: Some(&data.font), background_color: Some([255, 255, 255]))]
     reset_chk: nwg::CheckBox,
 
-    #[nwg_control(parent: tab_setup, text: "Set up printers", size: (200, 40), position: (12, 630), font: Some(&data.font_bold))]
+    #[nwg_control(parent: tab_setup, text: "Set up printers", size: (170, 40), position: (12, 630), font: Some(&data.font_bold))]
     #[nwg_events(OnButtonClick: [App::go])]
     go_btn: nwg::Button,
 
-    #[nwg_control(parent: tab_setup, text: "Check drivers again", size: (200, 40), position: (222, 630), font: Some(&data.font), enabled: false)]
+    #[nwg_control(parent: tab_setup, text: "Check drivers again", size: (180, 40), position: (192, 630), font: Some(&data.font), enabled: false)]
     #[nwg_events(OnButtonClick: [App::recheck])]
     recheck_btn: nwg::Button,
 
-    #[nwg_control(parent: tab_setup, text: "Setup guides (web)", size: (190, 40), position: (500, 630), font: Some(&data.font))]
+    // only on a PC that already has the printsrv printers
+    #[nwg_control(parent: tab_setup, text: "Scanner setup / fix", size: (180, 40), position: (382, 630), font: Some(&data.font_bold), flags: "NONE")]
+    #[nwg_events(OnButtonClick: [App::scanner_setup])]
+    scanner_btn: nwg::Button,
+
+    #[nwg_control(parent: tab_setup, text: "Setup guides (web)", size: (150, 40), position: (572, 630), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::open_guides])]
     guides_btn: nwg::Button,
 
-    #[nwg_control(parent: tab_setup, text: "Close", size: (120, 40), position: (702, 630), font: Some(&data.font))]
+    #[nwg_control(parent: tab_setup, text: "Close", size: (90, 40), position: (732, 630), font: Some(&data.font))]
     #[nwg_events(OnButtonClick: [App::exit])]
     close_btn: nwg::Button,
 
@@ -447,6 +452,46 @@ impl App {
         });
     }
 
+    /// The login typed in the window: Some(None) = not needed, None = something is missing (said so).
+    fn typed_login(&self) -> Option<Option<Login>> {
+        let login_ok = {
+            let st = self.state.borrow();
+            st.checks.login_ok || st.done
+        };
+        if login_ok {
+            return Some(None);
+        }
+        let user = self.user.text().trim().to_lowercase();
+        let pass = self.pass.text();
+        if user.is_empty() || pass.is_empty() {
+            if self.creating() {
+                self.say("Type a name for the NEW printsrv user (e.g. rahim) and its new password -                         then the dashboard login (admin) and its password.");
+            } else {
+                self.say("Please type the printsrv username and password first.");
+            }
+            self.user.set_focus();
+            return None;
+        }
+        if user == "admin" {
+            self.say("'admin' is the dashboard login, not a printing account. Type the person's \
+                printsrv user - or tick 'Create this printsrv user' to make one.");
+            self.user.set_focus();
+            return None;
+        }
+        let create = if self.creating() {
+            let (du, dp) = (self.d_user.text().trim().to_string(), self.d_pass.text());
+            if du.is_empty() || dp.is_empty() {
+                self.say("To create the user, type the dashboard login (e.g. admin) and its password.");
+                self.d_pass.set_focus();
+                return None;
+            }
+            Some((du, dp))
+        } else {
+            None
+        };
+        Some(Some(Login { user, pass, create }))
+    }
+
     fn go(&self) {
         let (busy, done, ok) = {
             let st = self.state.borrow();
@@ -464,40 +509,7 @@ impl App {
             self.run_checks(); // "Retry"
             return;
         }
-        let login_ok = self.state.borrow().checks.login_ok;
-        let login = if login_ok {
-            None
-        } else {
-            let user = self.user.text().trim().to_lowercase();
-            let pass = self.pass.text();
-            if user.is_empty() || pass.is_empty() {
-                if self.creating() {
-                    self.say("Type a name for the NEW printsrv user (e.g. rahim) and its new password -                         then the dashboard login (admin) and its password.");
-                } else {
-                    self.say("Please type the printsrv username and password first.");
-                }
-                self.user.set_focus();
-                return;
-            }
-            if user == "admin" {
-                self.say("'admin' is the dashboard login, not a printing account. Type the person's \
-                    printsrv user - or tick 'Create this printsrv user' to make one.");
-                self.user.set_focus();
-                return;
-            }
-            let create = if self.creating() {
-                let (du, dp) = (self.d_user.text().trim().to_string(), self.d_pass.text());
-                if du.is_empty() || dp.is_empty() {
-                    self.say("To create the user, type the dashboard login (e.g. admin) and its password.");
-                    self.d_pass.set_focus();
-                    return;
-                }
-                Some((du, dp))
-            } else {
-                None
-            };
-            Some(Login { user, pass, create })
-        };
+        let Some(login) = self.typed_login() else { return };
         let clean = self.clean.check_state() == nwg::CheckBoxState::Checked;
         let reset_prefs = self.reset_chk.check_state() == nwg::CheckBoxState::Checked;
         let remove_direct = self.direct_chk.visible() && self.direct_chk.check_state() == nwg::CheckBoxState::Checked;
@@ -510,6 +522,7 @@ impl App {
         self.direct_chk.set_enabled(false);
         self.go_btn.set_enabled(false);
         self.recheck_btn.set_enabled(false);
+        self.scanner_btn.set_enabled(false);
         self.close_btn.set_enabled(false);
         self.say("Setting up - this takes 1 to 3 minutes. Please do not close this window.");
         self.append(0, "");
@@ -517,6 +530,51 @@ impl App {
             let mut r = Reporter::new(tx, notice, setup::open_log());
             setup::run_setup(&cfg, &checks, login, clean, remove_direct, reset_prefs, &mut r);
         });
+    }
+
+    /// "Scanner setup / fix": only the scan parts; the printers on this PC are not touched.
+    fn scanner_setup(&self) {
+        if self.state.borrow().busy {
+            return;
+        }
+        if !self.state.borrow().checks.ok {
+            self.append(0, "   ! the server was not reached - click 'Retry' first");
+            return;
+        }
+        let Some(login) = self.typed_login() else { return };
+        let Some(cfg) = self.cfg() else { return };
+        let checks = self.state.borrow().checks.clone();
+        let Some((tx, notice)) = self.new_job() else { return };
+        self.set_login_enabled(false);
+        self.go_btn.set_enabled(false);
+        self.recheck_btn.set_enabled(false);
+        self.scanner_btn.set_enabled(false);
+        self.close_btn.set_enabled(false);
+        self.say("Setting up scanning - less than a minute. The printers are not changed.");
+        self.append(0, "");
+        std::thread::spawn(move || {
+            let mut r = Reporter::new(tx, notice, setup::open_log());
+            setup::run_scanner_setup(&cfg, &checks, login, &mut r);
+        });
+    }
+
+    fn scanner_done(&self, failures: u32) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.busy = false;
+            st.checks.login_ok = true; // it only gets this far with a working login
+        }
+        self.show_login(false);
+        self.fill_prefs_list();
+        self.go_btn.set_enabled(true);
+        self.recheck_btn.set_enabled(true);
+        self.close_btn.set_enabled(true);
+        if failures == 0 {
+            self.say("SUCCESS - scanning is set up. Use the desktop icon 'Scan (printsrv)'.");
+            self.append(0, "     The 'New scan' notice starts at the next sign-in to Windows.");
+        } else {
+            self.say(&format!("Scanner setup finished with {failures} problem(s) - see the lines marked ✖."));
+        }
     }
 
     fn after_checks(&self, c: Checks, cfg: Option<Config>) {
@@ -548,7 +606,11 @@ impl App {
         }
         if c.login_ok {
             self.show_login(false);
-            self.say("Everything is ready. Click \"Set up printers\".");
+            if self.prefs_printer.len() > 0 {
+                self.say("The printers are already on this PC. Only scanning: click \"Scanner setup / fix\". Everything again: \"Set up printers\".");
+            } else {
+                self.say("Everything is ready. Click \"Set up printers\" (printers and scanning).");
+            }
             self.go_btn.set_focus();
         } else {
             self.show_login(true);
@@ -586,6 +648,8 @@ impl App {
         let Some(cfg) = self.cfg() else { return };
         let old = self.prefs_printer.selection_string();
         let list = setup::printsrv_printers(&cfg);
+        self.scanner_btn.set_visible(!list.is_empty());
+        self.scanner_btn.set_enabled(!self.state.borrow().busy);
         let sel = old
             .and_then(|o| list.iter().position(|n| *n == o))
             .or(if list.is_empty() { None } else { Some(0) });
@@ -693,12 +757,12 @@ impl App {
     }
 
     fn cleaned_up(&self, failures: u32) {
-        self.fill_prefs_list();
         let login = {
             let mut st = self.state.borrow_mut();
             st.busy = false;
             st.checks.login_ok || st.done
         };
+        self.fill_prefs_list();
         self.go_btn.set_enabled(true);
         self.recheck_btn.set_enabled(login);
         self.close_btn.set_enabled(true);
@@ -711,8 +775,8 @@ impl App {
     }
 
     fn rechecked(&self, failures: u32) {
-        self.fill_prefs_list();
         self.state.borrow_mut().busy = false;
+        self.fill_prefs_list();
         self.go_btn.set_enabled(true);
         self.recheck_btn.set_enabled(true);
         self.close_btn.set_enabled(true);
@@ -985,11 +1049,14 @@ impl App {
                         let mut st = self.state.borrow_mut();
                         st.busy = false;
                         st.checks.login_ok = false;
+                        st.done = false; // ask for the login again
                     }
                     self.show_login(true);
+                    self.go_btn.set_text("Set up printers");
                     self.clean.set_enabled(true);
                     self.reset_chk.set_enabled(true);
                     self.go_btn.set_enabled(true);
+                    self.scanner_btn.set_enabled(true);
                     self.close_btn.set_enabled(true);
                     self.pass.set_text("");
                     self.d_pass.set_text("");
@@ -998,6 +1065,7 @@ impl App {
                 }
                 Msg::Finished(failures) => self.finished(failures),
                 Msg::Rechecked(failures) => self.rechecked(failures),
+                Msg::ScannerDone(failures) => self.scanner_done(failures),
                 Msg::CleanedUp(failures) => self.cleaned_up(failures),
                 Msg::AdminReady(p, d) => self.admin_ready(p, d),
                 Msg::AdminDone(ok) => self.admin_done(ok),

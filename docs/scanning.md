@@ -72,10 +72,18 @@ Files on the server: scanners `/etc/vcl-printsrv/scanners.json`, SANE config
 `/etc/sane.d/airscan.d/printsrv.conf` (both rewritten from the dashboard), unsaved pages
 `/var/lib/vcl-scan/<user>/`. Packages: `sane-utils sane-airscan img2pdf qpdf` (install.sh).
 
+## Set up or fix scanning on a PC
+
+- **New PC:** `printsrv-setup.exe` → **Set up printers** sets up the printers and scanning together.
+- **PC that already has the printsrv printers:** the window also shows **Scanner setup / fix**. It
+  connects `S:`, installs the desktop icon and the **New scan** notice again, then checks drive `S:`,
+  the scan share and the scan page. The printers and their drivers are not touched.
+
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
+| Scan icon, `S:` or the notice is missing on a PC | `printsrv-setup.exe` → **Scanner setup / fix** |
 | "the scanner software does not see NAME" | copier off or asleep: wake it, try again; dashboard → Scanners → Check all copiers |
 | "the copier did not scan (...)" | the copier is busy (someone copying) or needs a button on the panel for WSD scans on some models; try again |
 | "the document feeder is empty" | put the pages in the feeder, or choose *Flatbed* (glass) |

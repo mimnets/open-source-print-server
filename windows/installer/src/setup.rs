@@ -40,6 +40,8 @@ pub enum Msg {
     Finished(u32),
     /// "Check drivers again" finished; number of problems.
     Rechecked(u32),
+    /// "Scanner setup / fix" finished; number of problems.
+    ScannerDone(u32),
     /// "Remove old printers" finished; number of problems.
     CleanedUp(u32),
     /// Admin tab: logged in to the dashboard; printers (name, text) and drivers on this PC.
@@ -1267,8 +1269,8 @@ fn set_scan_drive(cfg: &Config, target: &str, r: &mut Reporter) {
 
 /// printsrv-agent.ps1 (built into this program): print problem reports for IT, the hourly
 /// self-repair of the print settings, new-scan notices, Start menu / desktop shortcuts.
-/// See docs/print-reports.md. Not a printer problem when it fails (warning only).
-fn install_agent(cfg: &Config, r: &mut Reporter) {
+/// See docs/print-reports.md. Not a printer problem when it fails (warning only); true = installed.
+fn install_agent(cfg: &Config, r: &mut Reporter) -> bool {
     r.step("Print problem reports and self-repair (background check)");
     let dir = Path::new(LOG_DIR).join("agent");
     let script = dir.join("printsrv-agent.ps1");
@@ -1285,7 +1287,7 @@ fn install_agent(cfg: &Config, r: &mut Reporter) {
         .and_then(|_| fs::write(dir.join("site.ini"), ini));
     if let Err(e) = written {
         r.warn(format!("not installed: {e}"));
-        return;
+        return false;
     }
     let res = win::run(
         "powershell.exe",
@@ -1295,11 +1297,13 @@ fn install_agent(cfg: &Config, r: &mut Reporter) {
     for line in res.output.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if line.contains("FAILED") { r.warn(line) } else { r.log_only(line) }
     }
-    if res.code == Some(0) && !res.output.contains("FAILED") {
+    let ok = res.code == Some(0) && !res.output.contains("FAILED");
+    if ok {
         r.ok("installed: Start menu > printsrv > \"Printing problem - send report to IT\", desktop \"Scan (printsrv)\"");
     } else if res.code != Some(0) {
         r.warn(format!("not fully installed (exit {:?}) - see the log", res.code));
     }
+    ok
 }
 
 fn active_setup(id: &str, title: &str, stub: &str) -> std::io::Result<()> {
@@ -1311,6 +1315,81 @@ fn active_setup(id: &str, title: &str, stub: &str) -> std::io::Result<()> {
     // Version must grow with every run so the step runs again for users who already had it
     k.set_value("Version", &format!("{},{},{},0", 2026, (secs / 86400) % 100000, (secs % 86400) / 60))?;
     Ok(())
+}
+
+/// Creates the user (if asked) and saves the typed login, or checks the saved one.
+/// false = refused, and the window was told to ask again.
+fn log_in(cfg: &Config, target: &str, login: &Option<Login>, r: &mut Reporter) -> bool {
+    if let Some(l) = login {
+        if let Some((du, dp)) = &l.create {
+            if let Err(why) = crate::admin::create_print_user(cfg, target, du, dp, &l.user, &l.pass, r) {
+                r.fail(why.clone()); // stays in the log box and the log file, not only in the red line
+                r.send(Msg::LoginRefused(why));
+                return false;
+            }
+        }
+        if let Err(why) = save_typed_login(cfg, target, l, r) {
+            r.send(Msg::LoginRefused(why));
+            return false;
+        }
+    } else if !login_works(target) {
+        r.send(Msg::LoginRefused("the login does not work any more - type it again".into()));
+        return false;
+    }
+    true
+}
+
+/// "Scanner setup / fix", for a PC that already has the printsrv printers: drive S:, the Scan icon
+/// and the new-scan notice are set up again and checked. The printers, their drivers and the print
+/// spooler are not touched. Ends with Msg::ScannerDone(number of problems).
+pub fn run_scanner_setup(cfg: &Config, checks: &Checks, login: Option<Login>, r: &mut Reporter) {
+    let target = checks.target.as_str();
+    if !log_in(cfg, target, &login, r) {
+        return;
+    }
+    set_scan_drive(cfg, target, r);
+    if !install_agent(cfg, r) {
+        r.fail("the Scan icon and the new-scan notice are not (fully) installed - see the line above");
+        r.info("   What to do: start this program again; still there? Send the log to the IT person.");
+    }
+
+    r.step("Checking the scanner setup");
+    let d = &cfg.scan_drive;
+    if !d.is_empty() {
+        match crate::scan::remembered(d) {
+            Some(p) if p.to_lowercase().ends_with(r"\scan") => r.ok(format!("drive {d}: = {p}")),
+            Some(p) => {
+                r.fail(format!("drive {d}: is used for {p} on this PC"));
+                r.info(format!("   What to do: disconnect {d}: in File Explorer, then click this button again."));
+            }
+            None => {
+                r.fail(format!("drive {d}: is not connected"));
+                r.info("   What to do: sign out of Windows and in again, then click this button again.");
+            }
+        }
+    }
+    let share = format!(r"\\{target}\scan");
+    match fs::read_dir(&share) {
+        Ok(_) => r.ok(format!("{share} opens with this PC's login")),
+        Err(e) => {
+            r.fail(format!("{share} does not open: {e}"));
+            r.info("   What to do: IT person: is this user a print user (dashboard > Users)?");
+        }
+    }
+    if port_open(if cfg.ip.is_empty() { target } else { &cfg.ip }, cfg.port) {
+        r.ok("the scan page answers");
+    } else {
+        r.fail(format!("the scan page does not answer (port {})", cfg.port));
+        r.info("   What to do: IT person: on the server run  sudo systemctl restart vcl-printdash");
+    }
+
+    let failures = r.failures;
+    if failures == 0 {
+        r.ok("SUCCESS - scanning is set up on this PC.");
+    } else {
+        r.fail(format!("FINISHED WITH {failures} PROBLEM(S). Log: {LOG_DIR}"));
+    }
+    r.send(Msg::ScannerDone(failures));
 }
 
 /// The whole setup. `login` = typed in the window (None: this Windows user's login works).
@@ -1328,23 +1407,8 @@ pub fn run_setup(
     let _ = fs::create_dir_all(LOG_DIR);
     let _ = fs::write(&flag, "running");
 
-    if let Some(l) = &login {
-        if let Some((du, dp)) = &l.create {
-            if let Err(why) = crate::admin::create_print_user(cfg, target, du, dp, &l.user, &l.pass, r) {
-                r.fail(why.clone()); // stays in the log box and the log file, not only in the red line
-                let _ = fs::remove_file(&flag);
-                r.send(Msg::LoginRefused(why));
-                return;
-            }
-        }
-        if let Err(why) = save_typed_login(cfg, target, l, r) {
-            let _ = fs::remove_file(&flag);
-            r.send(Msg::LoginRefused(why));
-            return;
-        }
-    } else if !login_works(target) {
+    if !log_in(cfg, target, &login, r) {
         let _ = fs::remove_file(&flag);
-        r.send(Msg::LoginRefused("the login does not work any more - type it again".into()));
         return;
     }
 

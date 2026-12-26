@@ -39,6 +39,10 @@ name and IP and the fingerprint of the dashboard's HTTPS certificate.
    vendor driver, or only Windows' basic driver (`NAME (printsrv)`), or is it missing.
 5. **What to do now.** It lists the next steps, or for each problem what to do about it.
 
+**Scanner setup / fix** is shown only when this PC already has printsrv printers. It does the login,
+the scan drive and `printsrv-agent.ps1`, then checks drive, share and scan page. It does not touch the
+printers, drivers or the spooler.
+
 **Check drivers again** (enabled once the checks and the login work): shows the same list and gives
 the printers that do not use their vendor driver the driver now, e.g. after the IT person uploaded
 it in tab "Printer drivers (admin)". Printers that already work are not touched; a printer that

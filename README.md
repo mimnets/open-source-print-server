@@ -226,6 +226,10 @@ and click **Yes** (administrator).
 5. **Check drivers again** (after the IT person uploaded a driver, or when a printer fell back to
    the basic driver): only the printers without their vendor driver get it now; the others are
    not touched.
+6. **Scanner setup / fix** appears only when this PC already has printers from this server. It sets
+   up scanning alone (`S:`, the desktop **Scan (printsrv)** icon, the **New scan** notice) and says
+   what is wrong if something does not work; the printers are not touched. On a new PC,
+   **Set up printers** does printers and scanning together. More: [docs/scanning.md](docs/scanning.md).
 
 **Tab "Scan folders"** (any PC):
 - **Check scan folders** shows whether `S:` is connected, and for each copier folder the number of
