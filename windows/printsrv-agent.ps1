@@ -310,6 +310,8 @@ function Install-Agent {
   $dest = Join-Path $env:ProgramData 'VCL-Printers\agent'
   New-Item -ItemType Directory -Path $dest -Force | Out-Null
   if ($Dir -ne $dest) {
+    # Files of the first version have no permissions: delete them, they cannot be overwritten
+    Remove-Item (Join-Path $dest 'printsrv-agent.ps1'), (Join-Path $dest 'site.ini') -Force -ErrorAction SilentlyContinue
     Copy-Item $PSCommandPath (Join-Path $dest 'printsrv-agent.ps1') -Force
     if (Test-Path $ini) { Copy-Item $ini (Join-Path $dest 'site.ini') -Force }
   }

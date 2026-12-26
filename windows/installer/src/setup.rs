@@ -1276,6 +1276,10 @@ fn install_agent(cfg: &Config, r: &mut Reporter) {
         "server={}\r\nip={}\r\ndashboard_port={}\r\ncert_sha256={}\r\n",
         cfg.server, cfg.ip, cfg.port, cfg.cert
     );
+    // The first version left its files without any permissions: they cannot be overwritten, only
+    // deleted (the folder allows that)
+    let _ = fs::remove_file(&script);
+    let _ = fs::remove_file(dir.join("site.ini"));
     let written = fs::create_dir_all(&dir)
         .and_then(|_| fs::write(&script, include_str!("../../printsrv-agent.ps1")))
         .and_then(|_| fs::write(dir.join("site.ini"), ini));
