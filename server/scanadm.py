@@ -2,11 +2,11 @@ r"""scanadm.py - "scan from the PC" operations of the dashboard helper (imported
 
 The server starts the scan on the copier over the network (eSCL/AirScan or WSD, via SANE's
 sane-airscan backend), so no PC needs a scanner driver. The person puts the paper on the copier,
-clicks Scan on the dashboard's /scan page and gets a PDF in \\server\scan\users\<name> (drive S:).
+clicks Scan on the dashboard's /scan page and gets a PDF or JPG in \\server\scan\users\<name> (drive S:).
 
 Scanners:  /etc/vcl-printsrv/scanners.json (added on the dashboard, Scanners page)
 SANE:      /etc/sane.d/airscan.d/printsrv.conf (written from scanners.json; install.sh rewrites it)
-Pages:     /var/lib/vcl-scan/<user>/page-NNN.jpg until "Save as PDF" (img2pdf)
+Pages:     /var/lib/vcl-scan/<user>/page-NNN.jpg until saved as PDF (img2pdf) or JPG
 """
 import base64
 import datetime as dt
@@ -31,7 +31,8 @@ SERVER_CONF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "co
 VALID_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 VALID_IP = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 VALID_USER = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
-VALID_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.()-]{0,120}\.pdf$")
+VALID_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.()-]{0,120}\.(pdf|jpg)$")
+VALID_PAGE = re.compile(r"^page-\d{3,6}\.jpg$")
 SIZES = {"A4": (210, 297), "A3": (297, 420), "A5": (148, 210), "Letter": (215.9, 279.4),
          "Legal": (215.9, 355.6), "full": None}
 
@@ -270,7 +271,7 @@ def op_scan_page(req):
     size = SIZES.get(str(req.get("size", "A4")), SIZES["A4"])
     # A setting this copier does not offer (the page showed another copier's list): its default
     modes, dpis, sources = s.get("modes") or ["Gray"], s.get("resolutions") or ["200"], s.get("sources") or ["Flatbed"]
-    mode = mode if mode in modes else ("Gray" if "Gray" in modes else modes[0])
+    mode = mode if mode in modes else ("Color" if "Color" in modes else modes[0])
     res = res if res in dpis else ("200" if "200" in dpis else dpis[0])
     source = source if source in sources else sources[0]
     os.makedirs("/run/vcl-scan", exist_ok=True)
@@ -280,7 +281,8 @@ def op_scan_page(req):
         except OSError:
             raise ValueError(f"{s['name']} is scanning for someone else right now - try again in a minute")
         d = _pending(user)
-        start = len(_pages(user)) + 1
+        before = _pages(user)
+        start = int(before[-1][5:-4]) + 1 if before else 1   # not the count: a page may have been removed
         cmd = ["scanimage", "-d", _device(s["name"]), "--mode", mode, "--resolution", res,
                "--source", source, "--format=jpeg"]
         if size:
@@ -296,7 +298,7 @@ def op_scan_page(req):
         for p in _pages(user):   # scanimage leaves an empty file when the scan failed
             if os.path.getsize(os.path.join(d, p)) < 1024:
                 os.remove(os.path.join(d, p))
-    new = len(_pages(user)) - start + 1
+    new = len(_pages(user)) - len(before)
     if new <= 0:
         last = " ".join(out.split())[-200:]
         if "out of documents" in out.lower() or "no more documents" in out.lower():
@@ -306,7 +308,27 @@ def op_scan_page(req):
 
 
 def op_scan_pending(req):
-    return {"pages": len(_pages(_print_user(req)))}
+    user = _print_user(req)
+    return {"pages": [{"name": p, "v": int(os.path.getmtime(os.path.join(PENDING, user, p)))} for p in _pages(user)]}
+
+
+def _page_path(req):
+    user = _print_user(req)
+    name = str(req.get("page", ""))
+    path = os.path.join(PENDING, user, name)
+    if not VALID_PAGE.match(name) or not os.path.isfile(path):
+        raise ValueError("no such page")
+    return path
+
+
+def op_scan_page_get(req):
+    with open(_page_path(req), "rb") as f:
+        return {"data": base64.b64encode(f.read()).decode()}
+
+
+def op_scan_page_remove(req):
+    os.remove(_page_path(req))
+    return {"message": "Page removed."}
 
 
 def op_scan_discard(req):
@@ -315,22 +337,64 @@ def op_scan_discard(req):
     return {"message": "Pages discarded."}
 
 
+def _give(path, user):
+    os.chown(path, pwd.getpwnam(user).pw_uid, grp.getgrnam("printusers").gr_gid)
+    os.chmod(path, 0o664)
+
+
+def _to_pdf(images, out):
+    code, msg = _run(["img2pdf", "-o", out] + images, timeout=120)
+    if code != 0 or not os.path.isfile(out):
+        raise RuntimeError(f"could not make the PDF: {' '.join(msg.split())[-200:]}")
+
+
 def op_scan_finish(req):
+    """Saves the scanned pages: one PDF with all of them, or one JPG per page."""
     user = _print_user(req)
     pages = _pages(user)
     if not pages:
         raise ValueError("no pages scanned yet")
     folder = user_folder(user)
-    name = "scan-" + dt.datetime.now().strftime("%Y-%m-%d_%H%M%S") + ".pdf"
-    out = os.path.join(folder, name)
+    base = "scan-" + dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     d = os.path.join(PENDING, user)
-    code, msg = _run(["img2pdf", "-o", out] + [os.path.join(d, p) for p in pages], timeout=120)
-    if code != 0 or not os.path.isfile(out):
-        raise RuntimeError(f"could not make the PDF: {' '.join(msg.split())[-200:]}")
-    os.chown(out, pwd.getpwnam(user).pw_uid, grp.getgrnam("printusers").gr_gid)
-    os.chmod(out, 0o664)
+    if req.get("format") == "jpg":
+        names = [base + (f"-{i}" if len(pages) > 1 else "") + ".jpg" for i in range(1, len(pages) + 1)]
+        for p, name in zip(pages, names):
+            shutil.copyfile(os.path.join(d, p), os.path.join(folder, name))
+    else:
+        names = [base + ".pdf"]
+        _to_pdf([os.path.join(d, p) for p in pages], os.path.join(folder, names[0]))
+    for name in names:
+        _give(os.path.join(folder, name), user)
     shutil.rmtree(d, ignore_errors=True)
-    return {"file": name, "pages": len(pages)}
+    return {"files": names, "pages": len(pages)}
+
+
+def op_scan_merge(req):
+    """One new PDF from saved scans (PDF or JPG), oldest first. The originals stay."""
+    user = _print_user(req)
+    folder = user_folder(user)
+    names = {str(n) for n in req.get("files") or []}
+    paths = [os.path.join(folder, n) for n in names if VALID_FILE.match(n)]
+    if len(paths) < 2 or len(paths) != len(names) or not all(os.path.isfile(p) for p in paths):
+        raise ValueError("tick two or more files to merge")
+    paths.sort(key=lambda p: (os.path.getmtime(p), p))
+    name = "scan-" + dt.datetime.now().strftime("%Y-%m-%d_%H%M%S") + "-merged.pdf"
+    out = os.path.join(folder, name)
+    with tempfile.TemporaryDirectory() as tmp:
+        parts = []
+        for i, p in enumerate(paths):
+            if p.endswith(".jpg"):
+                _to_pdf([p], os.path.join(tmp, f"{i}.pdf"))
+                p = os.path.join(tmp, f"{i}.pdf")
+            parts.append(p)
+        merged = os.path.join(tmp, "merged.pdf")
+        code, msg = _run(["qpdf", "--empty", "--pages"] + parts + ["--", merged], timeout=120)
+        if code not in (0, 3):   # 3 = done, with warnings
+            raise RuntimeError(f"could not merge the files: {' '.join(msg.split())[-200:]}")
+        shutil.copyfile(merged, out)
+    _give(out, user)
+    return {"files": [name], "merged": len(paths)}
 
 
 def op_scan_files(req):
@@ -362,7 +426,8 @@ def op_scan_get(req):
 OPS = {"scan_list": op_scan_list, "scan_probe": op_scan_probe, "scan_add": op_scan_add,
        "scan_remove": op_scan_remove, "scan_login": op_scan_login, "scan_page": op_scan_page,
        "scan_pending": op_scan_pending, "scan_discard": op_scan_discard, "scan_finish": op_scan_finish,
-       "scan_files": op_scan_files, "scan_get": op_scan_get}
+       "scan_files": op_scan_files, "scan_get": op_scan_get, "scan_page_get": op_scan_page_get,
+       "scan_page_remove": op_scan_page_remove, "scan_merge": op_scan_merge}
 
 if __name__ == "__main__":   # install.sh: rewrite the SANE config and the users' scan folders
     import sys

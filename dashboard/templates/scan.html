@@ -11,8 +11,8 @@
 {% else %}
 <ol>
   <li>Put the page face down on the copier glass (or the pages in the feeder, if offered).</li>
-  <li>Click <strong>Scan</strong> and wait (about 20 seconds per page). Repeat for more pages.</li>
-  <li>Click <strong>Save as PDF</strong>. The file is in your folder <code>{{ folder }}</code> (drive S:).</li>
+  <li>Click <strong>Scan</strong> and wait (about 20 seconds per page). The page appears as a preview. Repeat for more pages: they go into the same document.</li>
+  <li>Click <strong>Save as PDF</strong> or <strong>Save as JPG</strong>. The file is in your folder <code>{{ folder }}</code> (drive S:); <strong>Download</strong> puts a copy on this computer.</li>
 </ol>
 
 <form method="post" action="{{ url_for('scan_do_page') }}">
@@ -22,7 +22,7 @@
       <option{% if opts.scanner == s.name %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></td></tr>
     {% set s0 = (scanners|selectattr('name', 'equalto', opts.scanner)|first) or scanners[0] %}
     <tr><th>Colour</th><td><select name="mode">{% for m in s0.modes %}
-      <option{% if (opts.mode or 'Gray') == m %} selected{% endif %}>{{ m }}</option>{% endfor %}</select></td></tr>
+      <option{% if (opts.mode or 'Color') == m %} selected{% endif %}>{{ m }}</option>{% endfor %}</select></td></tr>
     <tr><th>Quality</th><td><select name="resolution">{% for r in s0.resolutions %}
       <option value="{{ r }}"{% if (opts.resolution or '200') == r %} selected{% endif %}>{{ r }} dpi{% if r == '200' %} (normal){% elif r|int >= 400 %} (large file){% endif %}</option>{% endfor %}</select></td></tr>
     <tr><th>From</th><td><select name="source">{% for src in s0.sources %}
@@ -35,24 +35,44 @@
 </form>
 
 {% if pending %}
-<p><strong>{{ pending }} page(s) scanned, not saved yet.</strong></p>
+<h2>Preview <small>{{ pending|length }} page(s), not saved yet. Click a page to see it in full size.</small></h2>
+<div class="scan-pages">
+  {% for p in pending %}
+  <figure>
+    <a href="{{ url_for('scan_preview', name=p.name, v=p.v) }}" target="_blank"><img src="{{ url_for('scan_preview', name=p.name, v=p.v) }}" alt="Page {{ loop.index }}"></a>
+    <figcaption>Page {{ loop.index }}
+      <form method="post" action="{{ url_for('scan_preview_remove', name=p.name) }}" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button>Remove</button></form></figcaption>
+  </figure>
+  {% endfor %}
+</div>
+<p>To add a page to the same document, put it on the copier and click <strong>Scan</strong> again.</p>
 <form method="post" action="{{ url_for('scan_do_finish') }}" class="inline">
-  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="primary">Save as PDF</button></form>
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <button class="primary" name="format" value="pdf">Save as PDF{% if pending|length > 1 %} (one file){% endif %}</button>
+  <button class="primary" name="format" value="jpg">Save as JPG{% if pending|length > 1 %} (one file per page){% endif %}</button></form>
 <form method="post" action="{{ url_for('scan_do_discard') }}" class="inline">
-  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button>Discard pages</button></form>
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button>Discard all pages</button></form>
 {% endif %}
 {% endif %}
 
 <h2>Your scans <small>{{ folder }}</small></h2>
+<form method="post" action="{{ url_for('scan_do_merge') }}">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}">
 <table>
-  <thead><tr><th>File</th><th>Time</th><th class="num">Size</th></tr></thead>
+  <thead><tr><th>Merge</th><th>File</th><th>Time</th><th class="num">Size</th><th></th></tr></thead>
   <tbody>
   {% for f in files %}
-    <tr><td><a href="{{ url_for('scan_file', name=f.name) }}" target="_blank">{{ f.name }}</a>{% if f.name == session.scan_last %} <span class="badge ok">new</span>{% endif %}</td>
-      <td>{{ f.time }}</td><td class="num">{{ (f.size / 1024)|round|int }} KB</td></tr>
+    <tr><td><input type="checkbox" name="file" value="{{ f.name }}" aria-label="Merge {{ f.name }}"></td>
+      <td><a href="{{ url_for('scan_file', name=f.name) }}" target="_blank">{{ f.name }}</a>{% if f.name in last %} <span class="badge ok">new</span>{% endif %}</td>
+      <td>{{ f.time }}</td><td class="num">{{ (f.size / 1024)|round|int }} KB</td>
+      <td><a class="btn{% if f.name in last %} active{% endif %}" href="{{ url_for('scan_file', name=f.name, download=1) }}">Download</a></td></tr>
   {% else %}
-    <tr><td colspan="3" class="empty">No scans yet.</td></tr>
+    <tr><td colspan="5" class="empty">No scans yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>
+{% if files|length > 1 %}<p><button>Merge ticked files into one PDF</button>
+  <small class="muted">Oldest first. The original files stay.</small></p>{% endif %}
+</form>
 {% endblock %}

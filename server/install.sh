@@ -69,7 +69,7 @@ PKGS=(
   samba samba-common-bin smbclient tdb-tools
   avahi-daemon libnss-mdns
   ufw snmp logrotate openssl
-  sane-utils sane-airscan img2pdf
+  sane-utils sane-airscan img2pdf qpdf
   python3-yaml python3-cups python3-flask python3-werkzeug gunicorn
 )
 missing=()

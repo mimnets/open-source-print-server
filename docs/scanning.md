@@ -49,10 +49,17 @@ PCs and Macs need no scanner driver: it works in any browser.
    offers (glass and/or feeder, colour/gray, resolutions).
 
 **Staff:** desktop icon **Scan (printsrv)** (or `https://SERVER-IP:8631/scan`)
-1. Sign in with the printsrv login (the same as for printing).
+1. Sign in with the printsrv login (the same as for printing). The browser stays signed in until
+   **Sign out**; on a shared PC, sign out when done. (A changed password does not sign it out;
+   removing the print user stops access.)
 2. Put the page on the copier glass, choose colour, quality and paper size, click **Scan** (about
    20 seconds per page). Repeat for more pages.
-3. Click **Save as PDF**. The PDF is in `S:\users\<name>`, and listed under *Your scans*.
+3. Check the **Preview**: click a page for full size, **Remove** a bad one. Pages scanned one after
+   another go into the same document.
+4. Click **Save as PDF** (one file with all pages) or **Save as JPG** (one file per page). The file is
+   in `S:\users\<name>`, and listed under *Your scans*; **Download** puts a copy on the PC.
+5. To combine saved scans, tick them under *Your scans* and click **Merge ticked files into one PDF**
+   (oldest first, the originals stay).
 
 Only one person can scan on a copier at a time; the next one is asked to wait a minute.
 The browser warns about the certificate the first time (self-signed, like the dashboard):
@@ -63,7 +70,7 @@ neither eSCL nor WSD in its default settings (scan to folder / to my folder work
 
 Files on the server: scanners `/etc/vcl-printsrv/scanners.json`, SANE config
 `/etc/sane.d/airscan.d/printsrv.conf` (both rewritten from the dashboard), unsaved pages
-`/var/lib/vcl-scan/<user>/`. Packages: `sane-utils sane-airscan img2pdf` (install.sh).
+`/var/lib/vcl-scan/<user>/`. Packages: `sane-utils sane-airscan img2pdf qpdf` (install.sh).
 
 ## Troubleshooting
 

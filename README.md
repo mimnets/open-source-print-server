@@ -197,7 +197,9 @@ Staff (desktop icon **Scan (printsrv)**, added by `printsrv-setup.exe`, or `http
    about the certificate: **Advanced → Continue**.
 2. Put the page on the copier glass, choose colour, quality and paper, click **Scan** (about
    20 seconds per page). Repeat for more pages.
-3. Click **Save as PDF**. The PDF is in `S:\users\<name>` and under *Your scans*.
+3. Check the preview (remove a bad page if needed), then click **Save as PDF** (all pages in one file)
+   or **Save as JPG**. The file is in `S:\users\<name>` and under *Your scans*, with a **Download**
+   button; ticked files there can be merged into one PDF. You stay signed in until **Sign out**.
 
 Details, tested copiers and troubleshooting: [docs/scanning.md](docs/scanning.md).
 
@@ -371,7 +373,7 @@ Linux driver আপলোড, ডিফল্ট সেটিং) — বিস�
 **PC reports**-এ সেই PC-র রিপোর্ট দেখুন (PC নিজেই পাঠায়, অথবা Start menu → printsrv →
 *Printing problem - send report to IT*) — [docs/print-reports.md](docs/print-reports.md)।
 PC থেকে স্ক্যান: ড্যাশবোর্ড → **Scanners**-এ কপিয়ার যোগ করুন; কর্মীরা ডেস্কটপের **Scan (printsrv)**
-আইকনে printsrv লগইন দিয়ে **Scan** → **Save as PDF**; ফাইল যায় `S:\users\<নাম>`-এ —
+আইকনে printsrv লগইন দিয়ে **Scan** → **Save as PDF** / **Save as JPG**; ফাইল যায় `S:\users\<নাম>`-এ —
 [docs/scanning.md](docs/scanning.md)।
 পরে সার্ভার আপডেট করতে: `sudo /opt/printsrv/server/update.sh` (একটাই কমান্ড)।
 

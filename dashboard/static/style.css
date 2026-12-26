@@ -80,3 +80,7 @@ form.scan-user { float: right; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.primary:hover { opacity: .9; background: var(--accent); }
 .narrow-form input { font: inherit; padding: 5px 8px; width: 240px; }
+.scan-pages { display: flex; flex-wrap: wrap; gap: 14px; }
+.scan-pages figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.scan-pages img { display: block; width: 200px; height: 280px; object-fit: contain; background: #eef1f5; }
+.scan-pages figcaption { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }

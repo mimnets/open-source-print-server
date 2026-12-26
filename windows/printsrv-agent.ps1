@@ -354,7 +354,7 @@ function Install-Agent {
   $lnk = $sh.CreateShortcut((Join-Path $menu 'Printing problem - send report to IT.lnk'))
   $lnk.TargetPath = $ps; $lnk.Arguments = "$psArgs -Report"; $lnk.IconLocation = "$env:SystemRoot\System32\imageres.dll,46"
   $lnk.Description = 'Checks this PC and sends a printing report to the IT person'; $lnk.Save()
-  $scanUrl = "[InternetShortcut]`r`nURL=https://$(if ($ServerIP) { $ServerIP } else { $Server }):$Port/scan`r`nIconFile=$env:SystemRoot\System32\imageres.dll`r`nIconIndex=50`r`n"
+  $scanUrl = "[InternetShortcut]`r`nURL=https://$(if ($ServerIP) { $ServerIP } else { $Server }):$Port/scan`r`nIconFile=$env:SystemRoot\System32\wiashext.dll`r`nIconIndex=2`r`n"
   foreach ($p in (Join-Path $menu 'Scan (printsrv).url'), (Join-Path $env:PUBLIC 'Desktop\Scan (printsrv).url')) {
     Set-Content -Path $p -Value $scanUrl -Encoding ASCII
   }

@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import cups
 from flask import (Flask, Response, abort, flash, redirect, render_template,
                    request, session, url_for)
+from itsdangerous import BadSignature, URLSafeSerializer
 from werkzeug.security import check_password_hash
 
 import printer_status
@@ -1224,20 +1225,42 @@ def scan_admin_remove(name):
 
 
 SCAN_SIZES = ["A4", "A3", "A5", "Letter", "Legal", "full"]
+# Staff stay signed in until "Sign out": an own signed cookie, because the session cookie (admin
+# login) ends after hours. 400 days is the browsers' maximum; every visit starts it again.
+# The root helper checks on every call that the print user still exists.
+SCAN_COOKIE = "vcl_scan_login"
+SCAN_COOKIE_DAYS = 400
+scan_signer = URLSafeSerializer(app.secret_key, salt="scan-login")
+
+
+def scan_user():
+    try:
+        return scan_signer.loads(request.cookies.get(SCAN_COOKIE, ""))
+    except BadSignature:
+        return None
+
+
+def keep_scan_login(resp, user):
+    resp.set_cookie(SCAN_COOKIE, scan_signer.dumps(user), max_age=SCAN_COOKIE_DAYS * 86400, httponly=True,
+                    secure=app.config["SESSION_COOKIE_SECURE"], samesite="Strict")
+    return resp
 
 
 @app.route("/scan")
 def scan_page():
     """Public page: staff sign in with their printsrv login (the same as for printing)."""
-    user = session.get("scan_user")
+    user = scan_user()
     if not user:
         return render_template("scan_login.html", page="scan")
     scanners = useradm("scan_list").get("scanners", [])
-    pending = useradm("scan_pending", username=user).get("pages", 0)
+    pending = useradm("scan_pending", username=user).get("pages", [])
     files = useradm("scan_files", username=user)
-    return render_template("scan.html", page="scan", user=user, scanners=scanners, pending=pending,
+    if not files.get("ok"):
+        flash(files.get("error", "error"), "error")
+    page = render_template("scan.html", page="scan", user=user, scanners=scanners, pending=pending,
                            files=files.get("files", []), folder=files.get("folder", ""),
-                           sizes=SCAN_SIZES, opts=session.get("scan_opts", {}))
+                           sizes=SCAN_SIZES, opts=session.get("scan_opts", {}), last=session.get("scan_last", []))
+    return keep_scan_login(app.make_response(page), user)
 
 
 @app.route("/scan/login", methods=["POST"])
@@ -1246,23 +1269,24 @@ def scan_login():
     res = useradm("scan_login", username=request.form.get("username", ""),
                   password=request.form.get("password", ""))
     if res.get("ok"):
-        session["scan_user"] = res["user"]
-    else:
-        time.sleep(1)
-        flash("Wrong printsrv username or password (the same login as for printing).", "error")
+        return keep_scan_login(redirect(url_for("scan_page")), res["user"])
+    time.sleep(1)
+    flash("Wrong printsrv username or password (the same login as for printing).", "error")
     return redirect(url_for("scan_page"))
 
 
 @app.route("/scan/logout", methods=["POST"])
 def scan_logout():
     check_csrf()
-    session.pop("scan_user", None)
-    return redirect(url_for("scan_page"))
+    session.pop("scan_last", None)
+    resp = redirect(url_for("scan_page"))
+    resp.delete_cookie(SCAN_COOKIE, httponly=True, secure=app.config["SESSION_COOKIE_SECURE"], samesite="Strict")
+    return resp
 
 
 def scan_user_required():
     check_csrf()
-    user = session.get("scan_user")
+    user = scan_user()
     if not user:
         abort(redirect(url_for("scan_page")))
     return user
@@ -1276,7 +1300,7 @@ def scan_do_page():
     res = useradm("scan_page", timeout=190, username=user, **opts)
     if res.get("ok"):
         flash(f"Scanned {res['new']} page(s). Put the next page on the copier and scan again, "
-              f"or click Save as PDF.", "ok")
+              f"or save.", "ok")
     else:
         flash(res.get("error", "error"), "error")
     return redirect(url_for("scan_page"))
@@ -1285,12 +1309,45 @@ def scan_do_page():
 @app.route("/scan/finish", methods=["POST"])
 def scan_do_finish():
     user = scan_user_required()
-    res = useradm("scan_finish", timeout=130, username=user)
+    res = useradm("scan_finish", timeout=130, username=user, format=request.form.get("format", "pdf"))
     if res.get("ok"):
-        flash(f"Saved {res['file']} ({res['pages']} page(s)).", "ok")
-        session["scan_last"] = res["file"]
+        flash(f"Saved {res['pages']} page(s).", "ok")
+        session["scan_last"] = res["files"][:30]
     else:
         flash(res.get("error", "error"), "error")
+    return redirect(url_for("scan_page"))
+
+
+@app.route("/scan/merge", methods=["POST"])
+def scan_do_merge():
+    user = scan_user_required()
+    res = useradm("scan_merge", timeout=190, username=user, files=request.form.getlist("file")[:30])
+    if res.get("ok"):
+        flash(f"Merged {res['merged']} files into one PDF.", "ok")
+        session["scan_last"] = res["files"]
+    else:
+        flash(res.get("error", "error"), "error")
+    return redirect(url_for("scan_page"))
+
+
+@app.route("/scan/preview/<name>")
+def scan_preview(name):
+    user = scan_user()
+    if not user:
+        return redirect(url_for("scan_page"))
+    res = useradm("scan_page_get", username=user, page=name)
+    if not res.get("ok"):
+        abort(404)
+    import base64
+    return Response(base64.b64decode(res["data"]), mimetype="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.route("/scan/preview/<name>/remove", methods=["POST"])
+def scan_preview_remove(name):
+    user = scan_user_required()
+    res = useradm("scan_page_remove", username=user, page=name)
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
     return redirect(url_for("scan_page"))
 
 
@@ -1304,15 +1361,17 @@ def scan_do_discard():
 
 @app.route("/scan/file/<name>")
 def scan_file(name):
-    user = session.get("scan_user")
+    user = scan_user()
     if not user:
         return redirect(url_for("scan_page"))
     res = useradm("scan_get", username=user, file=name)
     if not res.get("ok"):
         abort(404)
     import base64
-    return Response(base64.b64decode(res["data"]), mimetype="application/pdf",
-                    headers={"Content-Disposition": f'inline; filename="{name}"'})
+    how = "attachment" if request.args.get("download") else "inline"
+    return Response(base64.b64decode(res["data"]),
+                    mimetype="image/jpeg" if name.endswith(".jpg") else "application/pdf",
+                    headers={"Content-Disposition": f'{how}; filename="{name}"'})
 
 
 @app.route("/download/driver-upload.zip")
