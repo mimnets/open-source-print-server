@@ -32,7 +32,7 @@ ok "users re-created"
 step "Files"
 systemctl stop vcl-printdash smbd nmbd cups
 cp -a "$WORK/samba-tdb/var/lib/samba/." /var/lib/samba/
-for d in etc/cups etc/samba var/lib/samba/printers etc/vcl-printdash etc/vcl-printsrv var/log/cups; do
+for d in etc/cups etc/samba var/lib/samba/printers etc/vcl-printdash etc/vcl-printsrv var/log/cups var/lib/vcl-printdash; do
   [[ -e $WORK/$d ]] && cp -a "$WORK/$d/." "/$d/"
 done
 systemctl start cups smbd nmbd vcl-printdash

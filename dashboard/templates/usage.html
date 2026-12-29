@@ -51,7 +51,7 @@
   {% for j in jobs %}
     <tr><td>{{ j.time.strftime('%d %b %H:%M') }}</td><td>{{ j.printer }}</td><td>{{ j.user }}</td><td>{{ j.host }}</td>
       <td class="doc" title="{{ j.title }}">{{ j.title }}</td><td class="num">{{ j.pages }}</td>
-      <td><small>{{ {'counter': 'printer counter', 'document': 'document pages'}.get(j.source, 'CUPS log') }}</small></td></tr>
+      <td><small>{{ {'counter': 'printer counter', 'document': 'document pages', 'backup': 'PC (server was down)'}.get(j.source, 'CUPS log') }}</small></td></tr>
   {% endfor %}
   </tbody>
 </table>

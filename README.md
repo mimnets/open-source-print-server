@@ -288,6 +288,23 @@ IT reads them on the dashboard → **PC reports**:
    - *cannot log in*: Entra ID / Microsoft-account users have no saved printsrv login. They
      double-click `save-login.bat` (not as administrator), or run setup signed in as themselves.
 
+### Backup printer while the server is down (Windows)
+
+For power cuts: PCs then show **NAME (backup)**, which prints straight to the copier. It disappears
+when the server is back, and its pages are added to **Usage**.
+1. Give the copier a fixed IP address.
+2. Dashboard → **Printers → Edit** → *Backup printer on Windows PCs* → **Turn on**.
+3. Run the current `printsrv-setup.exe` once on each PC that was set up earlier.
+
+Details and limits: [docs/backup-printer.md](docs/backup-printer.md).
+
+### Updates for the PCs (Windows)
+
+The helper on the PCs updates itself from the server. After `update.sh`, dashboard → **PC updates**:
+the test PCs get the new version first; then click **Release to all PCs**. A PC where the new version
+does not start goes back by itself. PCs set up before this feature need the current
+`printsrv-setup.exe` once more. Guide: [docs/pc-updates.md](docs/pc-updates.md).
+
 ### Mac
 
 On the Mac, open **https://printsrv.local:8631/pc-setup** in Safari (or `https://SERVER-IP:8631/pc-setup`),

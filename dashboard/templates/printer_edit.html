@@ -96,6 +96,21 @@
   {% endif %}
 </section>
 
+{% if can_backup %}
+<section class="step">
+  <h2>Backup printer on Windows PCs</h2>
+  <p>Now: <strong>{{ 'on' if p.pc_backup else 'off' }}</strong></p>
+  <p class="hint">When this server is down, PCs show an extra printer <strong>{{ p.name }} (backup)</strong> that prints
+    straight to the copier. It disappears when the server is back, and its pages are added to Usage. Turn it on for a
+    copier that keeps running in a power cut, and give the copier a fixed IP address.</p>
+  <form method="post" action="{{ url_for('printer_backup', name=p.name) }}" class="range">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="on" value="{{ '0' if p.pc_backup else '1' }}">
+    <button class="btn active">Turn {{ 'off' if p.pc_backup else 'on' }}</button>
+  </form>
+</section>
+{% endif %}
+
 </div>
 <p><a class="btn" href="{{ url_for('printers') }}">Back to Printers</a></p>
 {% endblock %}

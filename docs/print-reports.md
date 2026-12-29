@@ -12,6 +12,7 @@ To find out why without visiting the PC, every PC set up with `printsrv-setup.ex
 | `printsrv-repair` | SYSTEM | at startup, every hour, 2 min after a print error | puts back the print settings printsrv needs if something removed them, starts the spooler; sends a report when it fixed something or a job is stuck |
 | `printsrv-report` | the signed-in person | 3 min after sign-in, every hour, 2 min after a print error | checks this person's printing (saved login, stuck jobs, server reachable); sends a report **only when it finds a problem**, at most once an hour |
 | `printsrv-scan-notice` | the signed-in person | at sign-in (keeps running) | a Windows notice when a new scan lands in the person's scan folder, see [scanning.md](scanning.md) |
+| `printsrv-backup` | SYSTEM | at startup (keeps running) | adds a backup printer while the server is down, see [backup-printer.md](backup-printer.md); gets new versions of this helper, see [pc-updates.md](pc-updates.md) |
 
 Start menu → **printsrv** → **Printing problem - send report to IT**: the person can send a report
 any time. The window shows what it found, and a copy is saved in `%LOCALAPPDATA%\printsrv-agent`
@@ -70,5 +71,8 @@ What the report from the PC contains (no passwords):
 schtasks /Delete /TN "\printsrv\printsrv-repair" /F
 schtasks /Delete /TN "\printsrv\printsrv-report" /F
 schtasks /Delete /TN "\printsrv\printsrv-scan-notice" /F
+schtasks /End /TN "\printsrv\printsrv-backup"
+schtasks /Delete /TN "\printsrv\printsrv-backup" /F
+schtasks /Delete /TN "\printsrv\printsrv-update" /F   # only there after an update
 Remove-Item -Recurse "C:\ProgramData\VCL-Printers\agent", "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\printsrv", "C:\Users\Public\Desktop\Scan (printsrv).url"
 ```

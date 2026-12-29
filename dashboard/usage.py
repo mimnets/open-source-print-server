@@ -7,6 +7,9 @@ Two sources, merged per (printer, job id):
                                  (Mac), but only "1 page" for raw Windows jobs
 
 Rotated files (*.gz) are read too.
+
+Jobs printed on a PC's backup printer while the server was down come from BACKUP_LOG
+(sent by the PC afterwards, see docs/backup-printer.md).
 """
 import csv
 import datetime as dt
@@ -16,6 +19,7 @@ import os
 import re
 
 LOG_DIR = os.environ.get("VCL_CUPS_LOG_DIR", "/var/log/cups")
+BACKUP_LOG = os.path.join(os.environ.get("STATE_DIRECTORY", "/var/lib/vcl-printdash"), "backup-jobs.log")
 CONF_DIR = os.environ.get("VCL_DASH_CONF_DIR", "/etc/vcl-printdash")
 
 # PageLogFormat set by install.sh:
@@ -108,6 +112,7 @@ def load_jobs(start, end):
 
     Each job: dict(time, printer, job_id, user, pages, source, host, title)
     source: "counter" (printer's SNMP counter), "document" (pages of the PDF sent),
+            "backup" (counted by the PC while the server was down),
             or "cups" (CUPS page_log; raw jobs may show 1)
     """
     aliases = _load_aliases()
@@ -162,6 +167,18 @@ def load_jobs(start, end):
                 if method in ("snmp", "pdf") and pages >= 0:
                     j["pages"] = pages
                     j["source"] = "counter" if method == "snmp" else "document"
+
+    try:
+        with open(BACKUP_LOG, encoding="utf-8") as f:
+            for line in f:
+                uid, ts, printer, job_id, user, pages, host, title = line.rstrip("\n").split("\t")
+                jobs[(printer, uid)] = {
+                    "time": dt.datetime.fromisoformat(ts), "printer": printer, "job_id": int(job_id),
+                    "user": _norm_user(user, aliases), "pages": int(pages), "cups_total": None,
+                    "source": "backup", "host": host, "title": clean_title(title),
+                }
+    except FileNotFoundError:
+        pass
 
     result = [j for j in jobs.values() if start <= j["time"] < end]
     result.sort(key=lambda j: j["time"], reverse=True)

@@ -12,10 +12,14 @@
                spooler; sends a report when it had to fix something.
   -WatchScans  task, signed-in user (at sign-in): notice when a new scan lands in
                \\server\scan\users\<printsrv user>.
+  -Backup      task, SYSTEM (keeps running): while the server is down, adds the backup printer
+               that prints straight to the copier; removes it and sends its pages afterwards.
+               Also asks the server every hour for a new version of this script.
+  -ApplyUpdate task, SYSTEM, started by -Backup: installs the new version, goes back if it does not run.
   -Install     administrator: registers the tasks and the Start menu / desktop shortcuts.
-  Docs: docs/print-reports.md and docs/scanning.md in the project.
+  Docs: docs/print-reports.md, docs/scanning.md, docs/backup-printer.md and docs/pc-updates.md in the project.
 #>
-param([switch]$Report, [switch]$Auto, [switch]$Repair, [switch]$WatchScans, [switch]$Install)
+param([switch]$Report, [switch]$Auto, [switch]$Repair, [switch]$WatchScans, [switch]$Backup, [switch]$ApplyUpdate, [switch]$Install)
 
 $ErrorActionPreference = 'Continue'
 $Dir = $PSScriptRoot
@@ -192,11 +196,9 @@ function New-PcReport([string]$Mode) {
 }
 
 # ---------------------------------------------------------------- upload to the dashboard
-function Send-PcReport($r, [string]$Mode) {
-  if (-not $r.Reachable) { return 'not sent: server not reachable' }
-  $body = @{ pc = $env:COMPUTERNAME; user = $(if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { 'SYSTEM' } else { "$env:USERDOMAIN\$env:USERNAME" })
-             upn = $r.Upn; joined = $r.Joined; mdm = [bool]$r.Mdm; mode = $Mode; problems = $r.Problems; text = $r.Text } | ConvertTo-Json -Depth 3
-  $url = "https://$($r.Target):$Port/api/pc-report"
+# POST ($Json given) or GET a dashboard API path; the certificate must match site.ini.
+function Invoke-Dashboard([string]$Target, [string]$Path, [string]$Json) {
+  $url = "https://${Target}:$Port$Path"
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $pinned = $false
   if ($Cert) {
@@ -219,16 +221,25 @@ public static class PrintsrvPin {
       [PrintsrvPin]::Hash = $Cert; [PrintsrvPin]::Use(); $pinned = $true
     } catch { }
   }
+  $headers = @{ 'X-Printsrv-Client' = '1' }
+  if ($pinned) {
+    if (-not $Json) { return Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 30 -UseBasicParsing }
+    return Invoke-RestMethod -Uri $url -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($Json)) -ContentType 'application/json; charset=utf-8' -Headers $headers -TimeoutSec 30 -UseBasicParsing
+  }
+  # No certificate pin possible here (old site.ini, or PowerShell limited by policy): curl.
+  if (-not $Json) { return (& curl.exe -sk --max-time 30 -H 'X-Printsrv-Client: 1' $url) | ConvertFrom-Json }
+  $tmp = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllText($tmp, $Json, (New-Object Text.UTF8Encoding $false))
+  $out = & curl.exe -sk --max-time 30 -H 'X-Printsrv-Client: 1' -H 'Content-Type: application/json' --data-binary "@$tmp" $url
+  Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+  $out | ConvertFrom-Json
+}
+
+function Send-PcReport($r, [string]$Mode) {
+  if (-not $r.Reachable) { return 'not sent: server not reachable' }
+  $body = @{ pc = $env:COMPUTERNAME; user = $(if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { 'SYSTEM' } else { "$env:USERDOMAIN\$env:USERNAME" })
+             upn = $r.Upn; joined = $r.Joined; mdm = [bool]$r.Mdm; mode = $Mode; problems = $r.Problems; text = $r.Text } | ConvertTo-Json -Depth 3
   try {
-    if ($pinned) {
-      $res = Invoke-RestMethod -Uri $url -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -Headers @{ 'X-Printsrv-Client' = '1' } -TimeoutSec 30 -UseBasicParsing
-    } else {
-      # No certificate pin possible here (old site.ini, or PowerShell limited by policy): curl.
-      $tmp = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding $false))
-      $out = & curl.exe -sk --max-time 30 -H 'X-Printsrv-Client: 1' -H 'Content-Type: application/json' --data-binary "@$tmp" $url
-      Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-      $res = $out | ConvertFrom-Json
-    }
+    $res = Invoke-Dashboard $r.Target '/api/pc-report' $body
     if ($res.ok) { return "sent to the dashboard (report $($res.id))" } else { return "not sent: $($res.error)" }
   } catch { return "not sent: $($_.Exception.Message)" }
 }
@@ -246,7 +257,8 @@ function Save-Local($r) {
 function Invoke-Repair {
   $fixed = @()
   foreach ($d in @(Get-PolicyDiff)) {
-    New-Item -Path $d.Path -Force -ErrorAction SilentlyContinue | Out-Null
+    # Only when missing: -Force on an existing key deletes its values and subkeys
+    if (-not (Test-Path $d.Path)) { New-Item -Path $d.Path -Force -ErrorAction SilentlyContinue | Out-Null }
     $type = if ($d.Want -is [int]) { 'DWord' } else { 'String' }
     New-ItemProperty -Path $d.Path -Name $d.Name -Value $d.Want -PropertyType $type -Force | Out-Null
     $fixed += "$($d.Name): $($d.Have) -> $($d.Want)"
@@ -265,6 +277,176 @@ function Invoke-Repair {
   $fixed
 }
 
+# ---------------------------------------------------------------- backup printer (SYSTEM)
+# While the server is down: "NAME (backup)" prints straight to the copier. Which printers: the
+# dashboard (Printers > Edit), kept in backup.json because the server cannot be asked then.
+$BackupPort = 'printsrv-backup-'
+$BackupConfig = Join-Path $Dir 'backup.json'
+$BackupPending = Join-Path $Dir 'backup-since.txt'   # exists = pages still have to be sent
+$PrintLog = 'Microsoft-Windows-PrintService/Operational'
+
+# From the registry: Get-Printer can hang on the \\server printers while the server is down.
+function Get-BackupPrinter {
+  @(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers\*' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Port -like "$BackupPort*" })
+}
+
+function Update-BackupConfig($Target) {
+  try {
+    $res = Invoke-Dashboard $Target '/api/pc-setup'
+    if (-not $res.ok) { return $false }
+    $list = @($res.printers | Where-Object { $_.backup -and $_.device_host -match '^[A-Za-z0-9.-]+$' } |
+              ForEach-Object { @{ name = $_.name; driver = $_.windows_driver; host = $_.device_host; port = [int]$_.device_port } })
+    Set-Content $BackupConfig (ConvertTo-Json @{ printers = $list }) -Encoding UTF8
+    return $true
+  } catch { return $false }
+}
+
+function Add-BackupPrinter {
+  if (-not (Test-Path $BackupConfig)) { return }
+  $have = @(Get-BackupPrinter | ForEach-Object { $_.Name })
+  foreach ($p in (Get-Content $BackupConfig -Raw | ConvertFrom-Json).printers) {
+    $name = "$($p.name) (backup)"; $portName = "$BackupPort$($p.host)"
+    if ($have -contains $name) {
+      # A copier in deep sleep refuses the print port; SNMP wakes it (like server/cups/acct)
+      if (@(Get-PrintJob -PrinterName $name -ErrorAction SilentlyContinue).Count -and -not (Test-Port $p.host $p.port)) {
+        $udp = New-Object System.Net.Sockets.UdpClient
+        $get = [byte[]](0x30,0x26,2,1,0,4,6,0x70,0x75,0x62,0x6c,0x69,0x63,0xa0,0x19,2,1,1,2,1,0,2,1,0,0x30,0x0e,0x30,0x0c,6,8,0x2b,6,1,2,1,1,3,0,5,0)
+        try { [void]$udp.Send($get, $get.Length, $p.host, 161) } catch { } finally { $udp.Close() }
+      }
+      continue
+    }
+    # The copier answers = this PC is in the office and the copier has power
+    if (-not (Test-Port $p.host $p.port) -and -not (Test-Connection $p.host -Count 1 -Quiet -ErrorAction SilentlyContinue)) { continue }
+    try {
+      & wevtutil.exe sl $PrintLog /e:true                 # Windows counts the pages there
+      if (-not (Test-Path $BackupPending)) { Set-Content $BackupPending (Get-Date).ToString('o') }
+      if (-not (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $portName -PrinterHostAddress $p.host -PortNumber $p.port -ErrorAction Stop }
+      Add-Printer -Name $name -DriverName $p.driver -PortName $portName -ErrorAction Stop
+      Set-PrintConfiguration -PrinterName $name -PaperSize A4 -ErrorAction SilentlyContinue
+      Add-Content $RepairLog "$(Get-Date -Format 'yyyy-MM-dd HH:mm') server down: added $name" -Encoding UTF8
+    } catch { Add-Content $RepairLog "$(Get-Date -Format 'yyyy-MM-dd HH:mm') server down, could not add ${name}: $($_.Exception.Message)" -Encoding UTF8 }
+  }
+}
+
+# Server is back. False while something is still printing.
+function Remove-BackupPrinter {
+  foreach ($p in Get-BackupPrinter) {
+    if (@(Get-PrintJob -PrinterName $p.Name -ErrorAction SilentlyContinue).Count) { return $false }
+    try {
+      Remove-Printer -Name $p.Name -ErrorAction Stop
+      Add-Content $RepairLog "$(Get-Date -Format 'yyyy-MM-dd HH:mm') server is back: removed $($p.Name)" -Encoding UTF8
+    } catch { return $false }
+    Start-Sleep -Seconds 3      # the spooler lets go of the port a moment later
+    Remove-PrinterPort -Name $p.Port -ErrorAction SilentlyContinue
+  }
+  $true
+}
+
+# Event 307 = document printed: job, document, user, PC, printer, port, bytes, pages (one copy).
+# Event 805 of the same job has the number of copies.
+function Send-BackupJobs($Target) {
+  $since = [datetime](Get-Content $BackupPending -Raw).Trim()
+  $ev = @(Get-WinEvent -FilterHashtable @{ LogName = $PrintLog; Id = 307, 805; StartTime = $since } -Oldest -ErrorAction SilentlyContinue)
+  $copies = @{}; $jobs = @()
+  foreach ($e in $ev) {
+    $v = @($e.Properties | ForEach-Object { $_.Value })
+    if ($e.Id -eq 805) { $copies["$($v[0])"] = [Math]::Max(1, [int]$v[7]); continue }
+    if ("$($v[5])" -notlike "$BackupPort*") { continue }
+    $c = $(if ($copies["$($v[0])"]) { $copies["$($v[0])"] } else { 1 })
+    # printsrv user of that Windows user, saved by Watch-Scans
+    $u = if ($e.UserId) { (Get-ItemProperty "Registry::HKEY_USERS\$($e.UserId.Value)\Software\printsrv" -ErrorAction SilentlyContinue).PrintUser }
+    $jobs += @{ id = "$env:COMPUTERNAME-$($e.TimeCreated.Ticks)-$($v[0])"; time = $e.TimeCreated.ToString('yyyy-MM-ddTHH:mm:sszzz')
+                job_id = [int]$v[0]; printer = ("$($v[4])" -replace ' \(backup\)$', ''); user = $(if ($u) { $u } else { "$($v[2])" })
+                pages = [int]$v[7] * $c; title = "$($v[1])" }
+  }
+  if ($jobs) {
+    try { $res = Invoke-Dashboard $Target '/api/backup-jobs' (ConvertTo-Json @{ jobs = $jobs } -Depth 3) } catch { return }
+    if (-not $res.ok) { return }
+  }
+  Remove-Item $BackupPending -Force
+}
+
+# ---------------------------------------------------------------- update from the server (SYSTEM)
+# The certificate of the server is checked (site.ini) and the SHA-256 of the file.
+$AgentFile = Join-Path $Dir 'printsrv-agent.ps1'
+$NewFile = Join-Path $Dir 'update.ps1'
+$PrevFile = Join-Path $Dir 'printsrv-agent.prev.ps1'
+$RunsFile = Join-Path $Dir 'update-runs.txt'       # version that last reached the server
+$FailedFile = Join-Path $Dir 'update-failed.txt'   # version that did not run here: not tried again
+$UpdateTask = 'printsrv-update'
+
+function Read-Line1([string]$Path) { "$(Get-Content $Path -TotalCount 1 -ErrorAction SilentlyContinue)".Trim() }
+function Test-Server { $h = $(if ($ServerIP) { $ServerIP } else { $Server }); (Test-Port $h 445) -and (Test-Port $h 631) }
+
+# Same as agent_version() on the server: line endings do not count
+function Get-AgentHash([string]$Path) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  [BitConverter]::ToString($sha.ComputeHash([byte[]]@([IO.File]::ReadAllBytes($Path) -ne 13))).Replace('-', '').ToLower()
+}
+
+# False = the server could not be asked
+function Update-Agent([string]$Target, [string]$Mine) {
+  try {
+    $failed = Read-Line1 $FailedFile
+    $res = Invoke-Dashboard $Target '/api/agent-checkin' (ConvertTo-Json @{ pc = $env:COMPUTERNAME; sha = $Mine; failed = $failed })
+    if (-not $res.ok) { return $false }
+    Set-Content $RunsFile $Mine
+    $want = "$($res.update)"
+    if ($want -notmatch '^[0-9a-f]{64}$' -or $want -eq $failed -or (Test-Path $BackupPending)) { return $true }
+    [IO.File]::WriteAllText($NewFile, (Invoke-Dashboard $Target "/api/agent-file/$want").text, (New-Object Text.UTF8Encoding $false))
+    if ((Get-AgentHash $NewFile) -ne $want) { return $false }
+    # A task of its own: installing stops this one
+    Copy-Item $AgentFile $PrevFile -Force
+    $a = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PrevFile`" -ApplyUpdate"
+    $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskPath '\printsrv\' -TaskName $UpdateTask -Action $a -Settings $s -User 'S-1-5-18' -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+    Start-ScheduledTask -TaskPath '\printsrv\' -TaskName $UpdateTask -ErrorAction Stop
+    return $true
+  } catch { return $false }
+}
+
+# Runs from the copy of the old version
+function Complete-Update {
+  $new = Get-AgentHash $NewFile
+  $install = { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $AgentFile -Install | Out-Null }
+  Remove-Item $RunsFile -Force -ErrorAction SilentlyContinue
+  Copy-Item $NewFile $AgentFile -Force
+  & $install
+  # It must reach the server within about 3 minutes; time while the server is down does not count
+  for ($i = 0; $i -lt 18 -and (Read-Line1 $RunsFile) -ne $new; ) { Start-Sleep -Seconds 10; if (Test-Server) { $i++ } }
+  if ((Read-Line1 $RunsFile) -eq $new) {
+    Remove-Item $FailedFile -Force -ErrorAction SilentlyContinue
+    $msg = "updated to version $($new.Substring(0, 8))"
+  } else {
+    Set-Content $FailedFile $new
+    Copy-Item $PrevFile $AgentFile -Force
+    & $install
+    $msg = "version $($new.Substring(0, 8)) did not run, went back to the old one"
+  }
+  Add-Content $RepairLog "$(Get-Date -Format 'yyyy-MM-dd HH:mm') $msg" -Encoding UTF8
+}
+
+function Watch-Server {
+  $h = if ($ServerIP) { $ServerIP } else { $Server }
+  $mine = Get-AgentHash $PSCommandPath
+  $down = 0; $up = 0; $refresh = Get-Date
+  while ($true) {
+    if (Test-Server) {
+      $down = 0; $up++
+      if ((Get-Date) -ge $refresh) {
+        $asked = (Update-BackupConfig $h) -and (Update-Agent $h $mine)
+        $refresh = (Get-Date).AddMinutes($(if ($asked) { 60 } else { 5 }))
+      }
+      if ($up -ge 2 -and (Test-Path $BackupPending) -and (Remove-BackupPrinter)) { Send-BackupJobs $h }
+    } else {
+      $up = 0; $down++
+      if ($down -ge 3) { Add-BackupPrinter }     # about a minute: not for a short restart of the server
+    }
+    Start-Sleep -Seconds 20
+  }
+}
+
 # ---------------------------------------------------------------- new-scan notice
 function Show-Toast([string]$Title, [string]$Text, [string]$Open) {
   try {
@@ -279,8 +461,11 @@ function Show-Toast([string]$Title, [string]$Text, [string]$Open) {
 }
 
 function Watch-Scans {
-  $seen = @{}; $first = $true
+  $seen = @{}; $first = $true; $told = $false
   while ($true) {
+    $bk = @(Get-BackupPrinter)
+    if ($bk -and -not $told) { Show-Toast 'The print server is down' "To print now, choose the printer: $($bk[0].Name)" 'ms-settings:printers' }
+    $told = [bool]$bk
     $target = if (Test-Port $Server 445) { $Server } elseif ($ServerIP -and (Test-Port $ServerIP 445)) { $ServerIP } else { '' }
     $user = ''
     foreach ($h in $Hosts) {
@@ -288,6 +473,9 @@ function Watch-Scans {
       if ($u -match 'User:\s*(?:.*\\)?([^\\\s]+)\s*$') { $user = $Matches[1].ToLower(); break }
     }
     if (-not $user) { $user = $env:USERNAME.ToLower() }
+    # For the page count of the backup printer (Send-BackupJobs)
+    if (-not (Test-Path 'HKCU:\Software\printsrv')) { New-Item 'HKCU:\Software\printsrv' | Out-Null }
+    Set-ItemProperty 'HKCU:\Software\printsrv' PrintUser $user -ErrorAction SilentlyContinue
     $folder = "\\$target\scan\users\$user"
     if ($target -and (Test-Path $folder -ErrorAction SilentlyContinue)) {
       $new = @()
@@ -300,7 +488,7 @@ function Watch-Scans {
       elseif ($new.Count -gt 1) { Show-Toast 'New scans' "$($new.Count) new files in your scan folder" "file:$($folder -replace '\\', '/')" }
       Start-Sleep -Seconds 20
     } else {
-      Start-Sleep -Seconds 300
+      Start-Sleep -Seconds 30
     }
   }
 }
@@ -336,8 +524,12 @@ function Install-Agent {
     @('printsrv-report', "<LogonTrigger><Delay>PT3M</Delay></LogonTrigger>$hourly$onError", $users,
       'PT10M', "$env:SystemRoot\System32\conhost.exe", "--headless $ps $psArgs -Auto"),
     @('printsrv-scan-notice', "<LogonTrigger><Delay>PT1M</Delay></LogonTrigger>", $users,
-      'PT0S', "$env:SystemRoot\System32\conhost.exe", "--headless $ps $psArgs -WatchScans")
+      'PT0S', "$env:SystemRoot\System32\conhost.exe", "--headless $ps $psArgs -WatchScans"),
+    @('printsrv-backup', "<BootTrigger><Delay>PT1M</Delay></BootTrigger>$hourly",
+      "<Principals><Principal id='a'><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>",
+      'PT0S', $ps, "$psArgs -Backup")
   )
+  & schtasks.exe /End /TN '\printsrv\printsrv-backup' 2>$null | Out-Null   # still runs the old script
   foreach ($t in $tasks) {
     $xml = "<?xml version='1.0' encoding='UTF-16'?><Task version='1.2' xmlns='http://schemas.microsoft.com/windows/2004/02/mit/task'>" +
            "<RegistrationInfo><Description>printsrv: print reports, self-repair, scan notices (docs/print-reports.md)</Description></RegistrationInfo>" +
@@ -349,6 +541,7 @@ function Install-Agent {
     Remove-Item $f -Force -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -eq 0) { "task $($t[0]) registered" } else { "task $($t[0]) FAILED: $out" }
   }
+  & schtasks.exe /Run /TN '\printsrv\printsrv-backup' 2>$null | Out-Null
   # Shortcuts for everyone: Start menu (report, scan) and desktop (scan)
   $menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\printsrv'
   New-Item -ItemType Directory -Path $menu -Force | Out-Null
@@ -371,6 +564,8 @@ function Install-Agent {
 # ---------------------------------------------------------------- main
 if ($Install) { Install-Agent; exit 0 }
 if ($WatchScans) { Watch-Scans; exit 0 }
+if ($Backup) { Watch-Server; exit 0 }
+if ($ApplyUpdate) { Complete-Update; exit 0 }
 if ($Repair) {
   $fixed = @(Invoke-Repair)
   $r = New-PcReport 'background check (SYSTEM)'

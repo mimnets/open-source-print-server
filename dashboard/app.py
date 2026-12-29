@@ -877,7 +877,7 @@ def printer_edit(name):
         recommended_model(langs, models, str(p.get("description") or ""))
     return render_template("printer_edit.html", page="printers", p=p, query=query, models=models,
                            current=attrs.get("printer-make-and-model", "?"), langs=langs, chosen=chosen,
-                           packs=useradm("driverpacks").get("packs", []),
+                           packs=useradm("driverpacks").get("packs", []), can_backup=can_backup(p),
                            options=res.get("options", []) if res.get("ok") else [])
 
 
@@ -904,6 +904,15 @@ def printer_macdriver(name):
 def printer_driver(name):
     check_csrf()
     res = useradm("printer_driver", timeout=170, name=name, model=request.form.get("model", ""))
+    flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
+    return redirect(url_for("printer_edit", name=name))
+
+
+@app.route("/printers/<name>/backup", methods=["POST"])
+@login_required
+def printer_backup(name):
+    check_csrf()
+    res = useradm("printer_backup", name=name, on=request.form.get("on") == "1")
     flash(res.get("message") if res.get("ok") else res.get("error", "error"), "ok" if res.get("ok") else "error")
     return redirect(url_for("printer_edit", name=name))
 
@@ -952,6 +961,12 @@ def tls_fingerprint():
         return ""
 
 
+def can_backup(p):
+    """A PC can print straight to it while the server is down: vendor driver on the PC, raw port."""
+    return str(p.get("windows_mode") or "smb") == "smb" and bool(p.get("windows_driver")) \
+        and str(p.get("uri") or "").startswith("socket://")
+
+
 def windows_printer_list():
     # Device address and model let printsrv-setup.exe find old printers on a PC that print
     # straight to the same device (past the server) and remove them.
@@ -963,11 +978,14 @@ def windows_printer_list():
     for p in all_printers():
         mode = str(p.get("windows_mode") or "smb")
         name = str(p["name"])
+        uri = urlsplit(real_uri(str(p.get("uri") or "")))
         rows.append({"name": name, "windows_mode": mode,
                      "windows_driver": str(p.get("windows_driver") or "") if mode == "smb" else "",
                      "default": bool(p.get("default")),
                      "description": str(p.get("description") or name),
-                     "device_host": urlsplit(real_uri(str(p.get("uri") or ""))).hostname or "",
+                     "device_host": uri.hostname or "",
+                     "device_port": (uri.port or 9100) if uri.scheme == "socket" else 0,
+                     "backup": bool(p.get("pc_backup")) and can_backup(p),
                      "model": str(cups_info.get(name, {}).get("printer-make-and-model", ""))})
     return rows
 
@@ -1083,6 +1101,46 @@ def api_pc_report():
     return {"ok": True, "id": rid}
 
 
+BACKUP_ID = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+
+
+@app.route("/api/backup-jobs", methods=["POST"])
+def api_backup_jobs():
+    """Public like /api/pc-report: jobs a PC printed on its backup printer while this server was
+    down (docs/backup-printer.md). The usage report shows them as "PC (server was down)"."""
+    import fcntl
+    api_client_only()
+    if (request.content_length or 0) > REPORT_MAX:
+        return {"ok": False, "error": "too big"}, 413
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+        return {"ok": False, "error": "no jobs"}, 400
+    known = {str(p["name"]) for p in all_printers() if can_backup(p)}
+    now = dt.datetime.now().astimezone()
+    rows = []
+    for j in data["jobs"][:1000]:
+        try:
+            t = dt.datetime.fromisoformat(str(j["time"])).astimezone()
+            pages, job_id = int(j["pages"]), int(j["job_id"])
+            printer, uid = str(j["printer"]), str(j["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if printer not in known or not BACKUP_ID.match(uid) or not 0 <= pages <= 5000 \
+                or not now - dt.timedelta(days=60) < t < now + dt.timedelta(hours=1):
+            continue
+        rows.append((uid, [uid, t.isoformat(timespec="seconds"), printer, job_id, _short(j.get("user"), 64) or "-",
+                           pages, request.remote_addr or "-", _short(j.get("title"), 200)]))
+    with open(usage.BACKUP_LOG, "a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        have = {line.split("\t", 1)[0] for line in f}   # a PC sends again when the answer got lost
+        for uid, row in rows:
+            if uid not in have:
+                have.add(uid)
+                f.write("\t".join(str(v) for v in row) + "\n")
+    return {"ok": True, "jobs": len(rows)}
+
+
 def load_report(rid):
     if not REPORT_ID.match(rid):
         abort(404)
@@ -1177,6 +1235,112 @@ def report_view(rid):
     return render_template("report_view.html", page="reports", rep=rep, jobs=jobs,
                            samba=samba_log_lines([rep["ip"], rep.get("pc", "")]),
                            orphans=samba_orphan_jobs(), owner_hint=owner_hint)
+
+
+# ---------------------------------------------------------------- PC updates (docs/pc-updates.md)
+AGENT_SRC = os.path.join(REPO_DIR, "windows", "printsrv-agent.ps1")   # newest: test PCs get it
+AGENT_DIR = os.path.join(STATE_DIR, "pc-updates")
+AGENT_RELEASED = os.path.join(AGENT_DIR, "released.ps1")               # all other PCs get it
+AGENT_PCS = os.path.join(AGENT_DIR, "pcs.json")
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def agent_version(path):
+    """{sha, text, time} of an agent script. Line endings do not count: Windows copies have CRLF."""
+    import hashlib
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read().replace("\r", "")
+        return {"sha": hashlib.sha256(text.encode()).hexdigest(), "text": text,
+                "time": dt.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M")}
+    except OSError:
+        return {"sha": "", "text": "", "time": ""}
+
+
+def load_pcs():
+    try:
+        with open(AGENT_PCS, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def change_pc(name, **values):
+    """Save values for one PC and return its entry (several gunicorn workers: locked)."""
+    import fcntl
+    os.makedirs(AGENT_DIR, exist_ok=True)
+    with open(AGENT_PCS + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pcs = load_pcs()
+        if name not in pcs and len(pcs) >= 2000:
+            abort(429)
+        pcs.setdefault(name, {}).update(values)
+        with open(AGENT_PCS + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(pcs, f, indent=1)
+        os.replace(AGENT_PCS + ".tmp", AGENT_PCS)
+        return pcs[name]
+
+
+@app.route("/api/agent-checkin", methods=["POST"])
+def api_agent_checkin():
+    """Public like /api/pc-setup: a PC says which agent version it runs and learns which to get."""
+    api_client_only()
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    pc, sha, failed = (str(data.get(k) or "") for k in ("pc", "sha", "failed"))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,63}", pc) or not SHA256.match(sha):
+        return {"ok": False, "error": "bad request"}, 400
+    entry = change_pc(pc.upper(), sha=sha, failed=failed if SHA256.match(failed) else "", ip=request.remote_addr or "",
+                      seen=dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
+    new = agent_version(AGENT_SRC)["sha"]
+    want = new if entry.get("test") else agent_version(AGENT_RELEASED)["sha"]
+    # A PC set up by hand with the newest version keeps it
+    return {"ok": True, "update": "" if sha in (want, new) else want}
+
+
+@app.route("/api/agent-file/<sha>")
+def api_agent_file(sha):
+    api_client_only()
+    for path in (AGENT_SRC, AGENT_RELEASED):
+        v = agent_version(path)
+        if v["sha"] and v["sha"] == sha:
+            return {"ok": True, "text": v["text"]}
+    return {"ok": False, "error": "no such version"}, 404
+
+
+@app.route("/pcs")
+@login_required
+def pcs():
+    new, rows = agent_version(AGENT_SRC), load_pcs()
+    return render_template("pcs.html", page="pcs", new=new, released=agent_version(AGENT_RELEASED),
+                           pcs=[(n, p) for n, p in sorted(rows.items()) if p.get("sha")],
+                           tested=sum(1 for p in rows.values() if p.get("test") and p.get("sha") == new["sha"]))
+
+
+@app.route("/pcs/release", methods=["POST"])
+@login_required
+def pcs_release():
+    check_csrf()
+    new = agent_version(AGENT_SRC)
+    if new["sha"] != request.form.get("sha"):
+        flash("The version on the server changed meanwhile. Check again.", "error")
+        return redirect(url_for("pcs"))
+    os.makedirs(AGENT_DIR, exist_ok=True)
+    with open(AGENT_RELEASED + ".tmp", "w", encoding="utf-8", newline="") as f:
+        f.write(new["text"])
+    os.replace(AGENT_RELEASED + ".tmp", AGENT_RELEASED)
+    flash(f"Version {new['sha'][:8]} is released. PCs get it within an hour, or when they are switched on.", "ok")
+    return redirect(url_for("pcs"))
+
+
+@app.route("/pcs/<name>/test", methods=["POST"])
+@login_required
+def pcs_test(name):
+    check_csrf()
+    if name not in load_pcs():
+        abort(404)
+    change_pc(name, test=request.form.get("on") == "1")
+    return redirect(url_for("pcs"))
 
 
 # ---------------------------------------------------------------- scan from the PC (server/scanadm.py)

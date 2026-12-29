@@ -30,7 +30,7 @@ def load_all(path, local=LOCAL):
                     # or by printsrv-setup.exe (driver upload + link)
                     for q in printers:
                         if str(q["name"]) == str(p.get("name")):
-                            for k in ("windows_mode", "windows_driver"):
+                            for k in ("windows_mode", "windows_driver", "pc_backup"):
                                 if k in p:
                                     q[k] = p[k]
                     continue

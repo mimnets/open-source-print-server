@@ -34,7 +34,8 @@ done
 paths=()
 cd /   # the globs below are relative to /
 for p in etc/cups etc/samba/smb.conf var/lib/samba/printers etc/vcl-printdash etc/vcl-printsrv \
-         var/log/cups/page_log* var/log/cups/accounting.log*; do
+         var/log/cups/page_log* var/log/cups/accounting.log* var/lib/vcl-printdash/backup-jobs.log \
+         var/lib/vcl-printdash/pc-updates; do
   [[ -e /$p ]] && paths+=("$p")
 done
 tar -czf "$OUT/printsrv-$STAMP.tar.gz" -C "$WORK" linux-users.csv samba-tdb -C / "${paths[@]}"

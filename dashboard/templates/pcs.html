@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}PC updates{% endblock %}
+{% block content %}
+<h1>PC updates <small>the printsrv helper on the Windows PCs updates itself from this server</small></h1>
+<p>Version on this server: <strong>{{ new.sha[:8] }}</strong>
+{% if released.sha == new.sha %}<span class="badge ok">released to all PCs</span> <small class="muted">{{ released.time }}</small>
+{% else %}<span class="badge warn">only on test PCs</span>
+  {% if released.sha %}<small class="muted">all other PCs: {{ released.sha[:8] }}, released {{ released.time }}</small>
+  {% else %}<small class="muted">nothing released yet: other PCs keep what they have</small>{% endif %}{% endif %}</p>
+{% if released.sha != new.sha %}
+<form method="post" action="{{ url_for('pcs_release') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="sha" value="{{ new.sha }}">
+  <button class="btn active">Release to all PCs</button>
+  <small class="muted">First let a test PC run it: {{ tested }} test PC(s) run this version now.</small>
+</form>
+{% endif %}
+<p class="hint">After an update of the server, test PCs get the new version within an hour, all other PCs only after
+<em>Release to all PCs</em>. A PC where the new version does not start goes back to the old one by itself. Guide:
+<a href="https://github.com/mimnets/open-source-print-server/blob/main/docs/pc-updates.md" target="_blank" rel="noopener">docs/pc-updates.md</a>.</p>
+
+<table>
+  <thead><tr><th>PC</th><th>Version</th><th>Last seen</th><th>Test PC</th></tr></thead>
+  <tbody>
+  {% for name, p in pcs %}
+    <tr>
+      <td><strong>{{ name }}</strong><br><small class="muted">{{ p.ip }}</small></td>
+      <td>{{ p.sha[:8] }}
+        {% if p.sha == new.sha %}<span class="badge ok">newest</span>
+        {% elif p.sha == released.sha %}<span class="badge ok">released</span>
+        {% else %}<span class="badge warn">older</span>{% endif %}
+        {% if p.failed %}<span class="badge bad">{{ p.failed[:8] }} did not start, went back</span>{% endif %}</td>
+      <td>{{ p.seen }}</td>
+      <td><form method="post" action="{{ url_for('pcs_test', name=name) }}" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="on" value="{{ '0' if p.test else '1' }}">
+        {% if p.test %}<span class="badge printing">test PC</span> {% endif %}<button>{{ 'Remove' if p.test else 'Make test PC' }}</button></form></td>
+    </tr>
+  {% else %}
+    <tr><td colspan="4" class="empty">No PCs yet. A PC appears here after the current printsrv-setup.exe has run on it.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

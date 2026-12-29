@@ -291,6 +291,27 @@ def op_printer_windows(req):
     return {"message": msg + " PCs get it the next time they run the setup."}
 
 
+def op_printer_backup(req):
+    """Backup printer on the PCs while this server is down (docs/backup-printer.md): on or off."""
+    name = str(req.get("name", "")).strip()
+    on = req.get("on") is True
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        local = _load_local()
+        entry = next((p for p in local if str(p.get("name")) == name), None)
+        if entry is None:
+            if name not in _repo_names():
+                raise ValueError(f"No printer named {name}.")
+            entry = {"name": name, "override": True}
+            local.append(entry)
+        if on:
+            entry["pc_backup"] = True
+        else:
+            entry.pop("pc_backup", None)
+        _save_local(local)
+    return {"message": f"{name}: backup printer on the PCs is {'on' if on else 'off'}. PCs learn it within an hour."}
+
+
 def op_printer_remove(req):
     name = str(req.get("name", "")).strip()
     with open(LOCK, "w") as lock:
@@ -461,7 +482,7 @@ def op_printer_settings(req):
 
 OPS = {"windrivers": op_windrivers, "models": op_models, "printer_add": op_printer_add,
        "printer_remove": op_printer_remove, "drivers_register": op_drivers_register,
-       "printer_windows": op_printer_windows, "linuxdriver_install": op_linuxdriver_install,
+       "printer_windows": op_printer_windows, "printer_backup": op_printer_backup, "linuxdriver_install": op_linuxdriver_install,
        "printer_options": op_printer_options, "printer_driver": op_printer_driver,
        "printer_settings": op_printer_settings, "driverpacks": op_driverpacks,
        "driverpack_install": op_driverpack_install, "printer_macdriver": op_printer_macdriver}

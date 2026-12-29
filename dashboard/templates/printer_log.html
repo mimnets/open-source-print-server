@@ -42,7 +42,7 @@
   {% for j in recent %}
     <tr><td>{{ j.time.strftime('%d %b %H:%M') }}</td><td>{{ j.user }}</td><td>{{ j.host }}</td>
       <td class="doc">{{ j.title }}</td><td class="num">{{ j.pages }}</td>
-      <td><small>{{ {'counter': 'printer counter', 'document': 'document pages'}.get(j.source, 'CUPS log') }}</small></td></tr>
+      <td><small>{{ {'counter': 'printer counter', 'document': 'document pages', 'backup': 'PC (server was down)'}.get(j.source, 'CUPS log') }}</small></td></tr>
   {% else %}
     <tr><td colspan="6" class="empty">No jobs.</td></tr>
   {% endfor %}
