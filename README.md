@@ -335,6 +335,8 @@ sudo /opt/printsrv/server/update.sh
 ```
 (It does `git pull` and runs install.sh. Older installs without update.sh: run
 `sudo git -C /opt/printsrv pull` once first.)
+It waits until running prints are finished, because the print system restarts. If a printer is stuck it
+asks after 10 minutes.
 Installed from a package (3B): copy the new `.tar.gz` like in step 3B and extract it over the old
 folder, then run `sudo /opt/printsrv/server/install.sh` again.
 

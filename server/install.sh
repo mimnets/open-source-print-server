@@ -99,6 +99,19 @@ CUPS_FILES=/etc/cups/cups-files.conf
 [[ -f $CUPSD.orig-vcl ]] || cp -p "$CUPSD" "$CUPSD.orig-vcl"
 [[ -f $CUPS_FILES.orig-vcl ]] || cp -p "$CUPS_FILES" "$CUPS_FILES.orig-vcl"
 
+# CUPS restarts below. That cuts off a page being printed, and a printer can hang on it: wait for it.
+printing() { LC_ALL=C lpstat -p 2>/dev/null | grep 'now printing' || true; }
+for ((i = 0; i < 120; i++)); do
+  busy=$(printing)
+  [[ -n $busy ]] || break
+  ((i)) || { echo "  Waiting until these prints are finished (10 minutes at most):"; sed 's/^/    /' <<<"$busy"; }
+  sleep 5
+done
+if [[ -n $busy ]]; then
+  warn "still printing, maybe a printer is stuck (paper, ink, switched off):"; sed 's/^/    /' <<<"$busy" >&2
+  ask "Continue anyway? This print is cut off and starts again." || die "stopped, printing is not touched. Run it again later"
+fi
+
 # Remote admin over HTTPS from the LAN, share printers (Bonjour via avahi).
 cupsctl --remote-admin --share-printers --no-remote-any --no-user-cancel-any
 
