@@ -25,11 +25,14 @@
   {% for name, p in pcs %}
     <tr>
       <td><strong>{{ name }}</strong><br><small class="muted">{{ p.ip }}</small></td>
-      <td><form method="post" action="{{ url_for('pcs_label', name=name) }}" class="inline">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <input type="text" name="label" value="{{ p.label or '' }}" maxlength="60" placeholder="e.g. owner, department" aria-label="Name for {{ name }}">
-        <button>Save</button></form>
-        {% if users[p.ip] %}{% set u = users[p.ip] %}<br><small class="muted">last print: {{ u }}{% if names.get(u) %} ({{ names[u] }}){% endif %}</small>{% endif %}</td>
+      <td>{% set u = users.get(p.ip) %}{% set who = names.get(u) or u %}
+        <strong>{{ p.label or who or '-' }}</strong>
+        {% if u %}<br><small class="muted">last print: {{ u }}</small>{% endif %}
+        <details><summary><small>Change name</small></summary>
+        <form method="post" action="{{ url_for('pcs_label', name=name) }}" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <input type="text" name="label" value="{{ p.label or '' }}" maxlength="60" placeholder="empty = automatic" aria-label="Name for {{ name }}">
+          <button>Save</button></form></details></td>
       <td>{{ p.sha[:8] }}
         {% if p.sha == new.sha %}<span class="badge ok">newest</span>
         {% elif p.sha == released.sha %}<span class="badge ok">released</span>

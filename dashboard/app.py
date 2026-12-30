@@ -1265,6 +1265,13 @@ def load_pcs():
         return {}
 
 
+def recent_jobs_with_ip():
+    """Jobs of the last 30 days sent from a PC, newest first."""
+    now = dt.datetime.now().astimezone()
+    return [j for j in usage.load_jobs(now - dt.timedelta(days=30), now + dt.timedelta(minutes=1))
+            if j["host"] not in ("-", "localhost")]
+
+
 def change_pc(name, **values):
     """Save values for one PC and return its entry (several gunicorn workers: locked)."""
     import fcntl
@@ -1313,8 +1320,8 @@ def api_agent_file(sha):
 def pcs():
     new, rows = agent_version(AGENT_SRC), load_pcs()
     # Who uses the PC: the last person who printed from its address
-    now, users = dt.datetime.now().astimezone(), {}
-    for j in usage.load_jobs(now - dt.timedelta(days=30), now + dt.timedelta(minutes=1)):
+    users = {}
+    for j in recent_jobs_with_ip():
         users.setdefault(j["host"], j["user"])
     return render_template("pcs.html", page="pcs", new=new, released=agent_version(AGENT_RELEASED),
                            users=users, names=usage.full_names(),
@@ -1743,7 +1750,13 @@ def users():
     names = usage.full_names()
     # People in users.csv without an account yet
     missing = [(u, full) for u, full in usage.staff_list() if u not in existing]
+    # Where each user printed last
+    last = {}
+    for j in recent_jobs_with_ip():
+        last.setdefault(j["user"], j)
+    pcs = {p.get("ip"): p.get("label") or n for n, p in load_pcs().items()}
     return render_template("users.html", page="users", accounts=accounts, names=names, missing=missing,
+                           last=last, pcs=pcs,
                            new_user=request.args.get("new", ""), new_name=request.args.get("name", ""))
 
 

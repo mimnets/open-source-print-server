@@ -24,7 +24,7 @@
 
 <h2>Accounts</h2>
 <table>
-  <thead><tr><th>User</th><th>Name</th><th>Status</th><th>Set password</th><th>Actions</th></tr></thead>
+  <thead><tr><th>User</th><th>Name</th><th>Last PC / IP</th><th>Status</th><th>Set password</th><th>Actions</th></tr></thead>
   <tbody>
   {% for u in accounts %}
     <tr>
@@ -32,6 +32,8 @@
         {% if u.scan_account %}<span class="badge">copier scan account</span>{% endif %}
         {% if u.printadmin %}<span class="badge">print admin</span>{% endif %}</td>
       <td>{{ names.get(u.username) or (u.full_name if u.full_name != u.username else '') }}</td>
+      <td>{% set j = last.get(u.username) %}{% if j %}{{ j.host }}{% if pcs.get(j.host) %}<br><small>{{ pcs[j.host] }}</small>{% endif %}
+        <br><small class="muted">{{ j.time.strftime("%Y-%m-%d %H:%M") }}</small>{% endif %}</td>
       <td>{% if not u.samba %}<span class="badge warn">no password</span>
         {% elif u.disabled %}<span class="badge bad">disabled</span>
         {% else %}<span class="badge ok">active</span>{% endif %}</td>
@@ -60,10 +62,10 @@
       </td>
     </tr>
   {% else %}
-    <tr><td colspan="5" class="empty">No print users found.</td></tr>
+    <tr><td colspan="6" class="empty">No print users found.</td></tr>
   {% endfor %}
   </tbody>
 </table>
-<p class="hint">Disable = cannot print until enabled again (history is kept). Remove deletes the account; past usage stays in the reports.
+<p class="hint">Last PC / IP = where the person printed from last (last 30 days). Disable = cannot print until enabled again (history is kept). Remove deletes the account; past usage stays in the reports.
   If you change the password of the copier scan account, enter the new one on both copiers too.</p>
 {% endblock %}
