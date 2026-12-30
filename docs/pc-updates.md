@@ -31,7 +31,7 @@ A bad version was released? Put the old files back on the server (git), then rel
 ## What is updated, and what is not
 
 - Updated: the helper with its tasks and shortcuts. The part that runs in the person's session (scan
-  notice) changes at their next sign-in.
+  notice) restarts by itself; nobody has to sign out.
 - Not updated: printers, drivers and logins already set up. After adding a printer or changing a driver, run
   `printsrv-setup.exe` on the PC as before.
 - After the server's name, IP or HTTPS certificate changed, the PCs do not trust it any more: run a fresh

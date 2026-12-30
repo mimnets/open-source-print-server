@@ -542,6 +542,15 @@ function Install-Agent {
     if ($LASTEXITCODE -eq 0) { "task $($t[0]) registered" } else { "task $($t[0]) FAILED: $out" }
   }
   & schtasks.exe /Run /TN '\printsrv\printsrv-backup' 2>$null | Out-Null
+  # The scan notice of the signed-in user also still runs the old script. It must start in that user's session (flag 4)
+  try {
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    $t = $svc.GetFolder('\printsrv').GetTask('printsrv-scan-notice'); $t.Stop(0)
+    # Stop() ends conhost only, not the script inside it
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like "*$script*-WatchScans*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+    foreach ($id in @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId } | Sort-Object -Unique)) { [void]$t.RunEx($null, 4, $id, $null) }
+  } catch { "scan notice starts at the next sign-in: $($_.Exception.Message)" }
   # Shortcuts for everyone: Start menu (report, scan) and desktop (scan)
   $menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\printsrv'
   New-Item -ItemType Directory -Path $menu -Force | Out-Null
