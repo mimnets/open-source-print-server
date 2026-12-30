@@ -298,6 +298,11 @@ when the server is back, and its pages are added to **Usage**.
 
 Details and limits: [docs/backup-printer.md](docs/backup-printer.md).
 
+### The "Printers and scans" window (Windows)
+
+On the desktop of every PC with the helper: people sign in, install missing printers, connect `S:`, open
+their scans and start a scan by themselves, without an administrator. Guide: [docs/pc-app.md](docs/pc-app.md).
+
 ### Updates for the PCs (Windows)
 
 The helper on the PCs updates itself from the server. After `update.sh`, dashboard → **PC updates**:

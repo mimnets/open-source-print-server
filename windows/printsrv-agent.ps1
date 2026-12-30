@@ -12,6 +12,7 @@
                spooler; sends a report when it had to fix something.
   -WatchScans  task, signed-in user (at sign-in): notice when a new scan lands in
                \\server\scan\users\<printsrv user>.
+  -App         Start menu / desktop "Printers and scans": sign in, install printers, S:, my scans.
   -Backup      task, SYSTEM (keeps running): while the server is down, adds the backup printer
                that prints straight to the copier; removes it and sends its pages afterwards.
                Also asks the server every hour for a new version of this script.
@@ -19,7 +20,7 @@
   -Install     administrator: registers the tasks and the Start menu / desktop shortcuts.
   Docs: docs/print-reports.md, docs/scanning.md, docs/backup-printer.md and docs/pc-updates.md in the project.
 #>
-param([switch]$Report, [switch]$Auto, [switch]$Repair, [switch]$WatchScans, [switch]$Backup, [switch]$ApplyUpdate, [switch]$Install)
+param([switch]$Report, [switch]$Auto, [switch]$Repair, [switch]$WatchScans, [switch]$App, [switch]$Backup, [switch]$ApplyUpdate, [switch]$Install)
 
 $ErrorActionPreference = 'Continue'
 $Dir = $PSScriptRoot
@@ -460,6 +461,15 @@ function Show-Toast([string]$Title, [string]$Text, [string]$Open) {
   } catch { }
 }
 
+# printsrv user of this Windows user: the saved login, else the Windows name
+function Get-PrintUser {
+  foreach ($h in $Hosts) {
+    $u = ((& cmdkey.exe "/list:$h" 2>$null) | Where-Object { $_ -match '^\s*User:\s*(.+)$' } | Select-Object -First 1)
+    if ($u -match 'User:\s*(?:.*\\)?([^\\\s]+)\s*$') { return $Matches[1].ToLower() }
+  }
+  $env:USERNAME.ToLower()
+}
+
 function Watch-Scans {
   $seen = @{}; $first = $true; $told = $false
   while ($true) {
@@ -467,12 +477,7 @@ function Watch-Scans {
     if ($bk -and -not $told) { Show-Toast 'The print server is down' "To print now, choose the printer: $($bk[0].Name)" 'ms-settings:printers' }
     $told = [bool]$bk
     $target = if (Test-Port $Server 445) { $Server } elseif ($ServerIP -and (Test-Port $ServerIP 445)) { $ServerIP } else { '' }
-    $user = ''
-    foreach ($h in $Hosts) {
-      $u = ((& cmdkey.exe "/list:$h" 2>$null) | Where-Object { $_ -match '^\s*User:\s*(.+)$' } | Select-Object -First 1)
-      if ($u -match 'User:\s*(?:.*\\)?([^\\\s]+)\s*$') { $user = $Matches[1].ToLower(); break }
-    }
-    if (-not $user) { $user = $env:USERNAME.ToLower() }
+    $user = Get-PrintUser
     # For the page count of the backup printer (Send-BackupJobs)
     if (-not (Test-Path 'HKCU:\Software\printsrv')) { New-Item 'HKCU:\Software\printsrv' | Out-Null }
     Set-ItemProperty 'HKCU:\Software\printsrv' PrintUser $user -ErrorAction SilentlyContinue
@@ -491,6 +496,140 @@ function Watch-Scans {
       Start-Sleep -Seconds 30
     }
   }
+}
+
+# ---------------------------------------------------------------- window "Printers and scans" (signed-in user)
+# No administrator needed: the Point and Print policy of the setup lets users add printers of this server.
+function Show-App {
+  Add-Type -Namespace Printsrv -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+  [void][Printsrv.Dpi]::SetProcessDPIAware()
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  [Windows.Forms.Application]::EnableVisualStyles()
+  $app = @{ Target = ''; Printers = @() }
+
+  $f = New-Object Windows.Forms.Form
+  $f.SuspendLayout()
+  $f.AutoScaleDimensions = New-Object Drawing.SizeF 96, 96; $f.AutoScaleMode = 'Dpi'
+  $f.Text = 'Printers and scans (printsrv)'; $f.ClientSize = New-Object Drawing.Size 520, 500
+  $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false; $f.StartPosition = 'CenterScreen'
+  $f.Font = New-Object Drawing.Font 'Segoe UI', 9.5; $f.BackColor = 'White'
+  $add = { param($type, $text, $x, $y, $w, $h)
+    $c = New-Object "Windows.Forms.$type"; $c.Text = $text; $c.SetBounds($x, $y, $w, $h); $f.Controls.Add($c); $c }
+  $title = { param($text, $y) $c = & $add Label $text 16 $y 488 24; $c.Font = New-Object Drawing.Font 'Segoe UI Semibold', 11.5 }
+
+  $state = & $add Label 'Looking for the print server ...' 16 14 380 24
+  $state.Font = New-Object Drawing.Font 'Segoe UI Semibold', 11.5
+  $bCheck = & $add Button 'Check again' 404 12 100 28
+
+  & $title 'Your printsrv login' 52
+  $login = & $add Label '' 16 78 488 22
+  [void](& $add Label 'Username' 16 108 70 22);  $tUser = & $add TextBox '' 88 105 120 26
+  [void](& $add Label 'Password' 218 108 66 22); $tPass = & $add TextBox '' 286 105 120 26; $tPass.UseSystemPasswordChar = $true
+  $bLogin = & $add Button 'Sign in' 414 104 90 28
+
+  & $title 'Printers' 148
+  $list = & $add ListView '' 16 176 488 118
+  $list.View = 'Details'; $list.FullRowSelect = $true; $list.HideSelection = $false; $list.MultiSelect = $false
+  $bInstall = & $add Button 'Install all missing printers' 16 302 220 30
+
+  & $title 'Scans' 346
+  $drive = & $add Label '' 16 372 488 22
+  $bDrive = & $add Button 'Connect drive S:' 16 398 150 30
+  $bMine = & $add Button 'My scans' 176 398 150 30
+  $bScan = & $add Button 'Scan now' 336 398 168 30
+
+  $msg = & $add Label '' 16 440 350 48
+  $bReport = & $add Button 'Send report to IT' 374 450 130 28
+  $f.ResumeLayout($false); $f.PerformLayout()
+  [void]$list.Columns.Add('Printer', [int]($list.ClientSize.Width * 0.6)); [void]$list.Columns.Add('On this PC', [int]($list.ClientSize.Width * 0.36))
+  $buttons = $bCheck, $bLogin, $bInstall, $bDrive, $bMine, $bScan
+
+  $say = { param($text, $color = 'Black') $msg.ForeColor = $color; $msg.Text = $text; $msg.Refresh() }
+  # Runs network work beside the window, so that the window does not freeze
+  $work = { param([string]$code, [object[]]$with)
+    $on = @($buttons | Where-Object { $_.Enabled }); foreach ($b in $buttons) { $b.Enabled = $false }
+    $ps = [PowerShell]::Create(); [void]$ps.AddScript("function Test-Port {${function:Test-Port}}`n& { $code } @args"); foreach ($a in $with) { [void]$ps.AddArgument($a) }
+    $h = $ps.BeginInvoke()
+    while (-not $h.IsCompleted) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+    try { $ps.EndInvoke($h) } catch { }
+    $ps.Dispose()
+    foreach ($b in $on) { $b.Enabled = $true } }
+
+  $refresh = {
+    $state.ForeColor = 'Black'; $state.Text = 'Looking for the print server ...'; $bLogin.Enabled = $true; $bScan.Enabled = $true
+    $app.Target = "$(& $work 'param($a, $b) foreach ($h in $a, $b) { if ($h -and (Test-Port $h 445)) { $h; break } }' $Server, $ServerIP)"
+    $list.Items.Clear()
+    if (-not $app.Target) {
+      $state.ForeColor = 'Firebrick'; $state.Text = "$Server was not found"
+      $login.Text = ''; $drive.Text = ''
+      $bk = @(Get-BackupPrinter)
+      & $say $(if ($bk) { "The print server is down. To print now, choose the printer $($bk[0].Name)." } else { 'Is this PC on the office network? If yes, the print server is down.' }) 'Firebrick'
+      foreach ($b in $bLogin, $bInstall, $bDrive, $bMine, $bScan) { $b.Enabled = $false }
+      return
+    }
+    $state.ForeColor = 'DarkGreen'; $state.Text = "$Server found on this network"
+    $ok = & $work 'param($t) [IO.Directory]::Exists("\\$t\scan")' $app.Target
+    $app.User = Get-PrintUser
+    if ($ok -eq $true) { $login.ForeColor = 'DarkGreen'; $login.Text = "Signed in as $($app.User)" }
+    else { $login.ForeColor = 'Firebrick'; $login.Text = 'Not signed in: type the username and password you got from IT.' }
+    $app.SignedIn = $ok -eq $true
+    try { $app.Printers = @((Invoke-Dashboard $(if ($ServerIP) { $ServerIP } else { $app.Target }) '/api/pc-setup').printers) } catch { $app.Printers = @(); & $say 'The printer list could not be read from the server.' 'Firebrick' }
+    $have = @(Get-Printer -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    $app.Missing = @()
+    foreach ($p in $app.Printers) {
+      $there = @($Hosts | Where-Object { $have -contains "\\$_\$($p.name)" }).Count -or $have -contains "$($p.name) (printsrv)"
+      $i = $list.Items.Add([string]$p.name); [void]$i.SubItems.Add($(if ($there) { 'installed' } elseif ($p.windows_mode -eq 'smb') { 'not installed' } else { 'ask IT' }))
+      if (-not $there -and $p.windows_mode -eq 'smb') { $app.Missing += $p.name }
+    }
+    $bInstall.Enabled = $app.SignedIn -and $app.Missing.Count -gt 0
+    $s = (Get-ItemProperty 'HKCU:\Network\S' -ErrorAction SilentlyContinue).RemotePath
+    $app.DriveOk = $s -match '\\scan$' -and (Test-Path 'S:\')
+    $drive.Text = $(if ($app.DriveOk) { "Drive S: is connected ($s)" } elseif ($s -and $s -notmatch '\\scan$') { "Drive S: is used for something else: $s" } else { 'Drive S: is not connected' })
+    $bDrive.Enabled = $app.SignedIn -and -not $app.DriveOk -and -not ($s -and $s -notmatch '\\scan$')
+    $bMine.Enabled = $app.SignedIn
+  }
+
+  $bCheck.Add_Click({ & $say ''; & $refresh })
+  $bLogin.Add_Click({
+    $u = $tUser.Text.Trim().ToLower() -replace '^.*\\', ''
+    if (-not $u -or -not $tPass.Text) { & $say 'Type your printsrv username and password first.' 'Firebrick'; return }
+    & $say 'Signing in ...'
+    # 1219 = Windows already has a connection to this name with another login: test under another name
+    $res = "$(& $work 'param($hosts, $user, $pass) foreach ($h in $hosts) {
+        try { New-SmbMapping -RemotePath "\\$h\IPC$" -UserName $user -Password $pass -ErrorAction Stop | Out-Null; Remove-SmbMapping -RemotePath "\\$h\IPC$" -Force -ErrorAction SilentlyContinue; "ok"; break }
+        catch { if ("$($_.FullyQualifiedErrorId)" -notmatch "1219|53|67") { "refused"; break } } }' $Hosts, "$Server\$u", $tPass.Text)"
+    if ($res -ne 'ok') { & $say $(if ($res -eq 'refused') { 'Wrong username or password. Ask IT if you do not know it.' } else { 'Sign out of Windows and in again, then try once more.' }) 'Firebrick'; return }
+    foreach ($h in $Hosts) { & cmdkey.exe "/add:$h" "/user:$Server\$u" "/pass:$($tPass.Text)" | Out-Null }
+    $tPass.Text = ''; $tUser.Text = ''
+    $other = $app.SignedIn -and $app.User -ne $u
+    & $refresh
+    & $say $(if ($other) { 'Login saved. Sign out of Windows and in again to use the new user.' } else { 'Login saved. Windows will not ask again.' }) 'DarkGreen'
+  })
+  $bInstall.Add_Click({
+    $bad = @()
+    foreach ($n in $app.Missing) {
+      & $say "Installing $n ... this can take a minute."
+      $res = "$(& $work 'param($c) try { Add-Printer -ConnectionName $c -ErrorAction Stop; "ok" } catch { $_.Exception.Message }' "\\$($app.Target)\$n")"
+      if ($res -ne 'ok') { $bad += "${n}: $res" }
+    }
+    & $refresh
+    if ($bad) { & $say "Not installed: $($bad -join ' ')" 'Firebrick' } else { & $say 'All printers are installed.' 'DarkGreen' }
+  })
+  $bDrive.Add_Click({
+    & $say 'Connecting drive S: ...'
+    $res = "$(& $work 'param($c) Remove-SmbMapping -LocalPath S: -Force -UpdateProfile -ErrorAction SilentlyContinue
+      try { New-SmbMapping -LocalPath S: -RemotePath $c -Persistent $true -ErrorAction Stop | Out-Null; "ok" } catch { $_.Exception.Message }' "\\$($app.Target)\scan")"
+    & $refresh
+    if ($res -eq 'ok') { & $say 'Drive S: is connected.' 'DarkGreen' } else { & $say "Drive S: could not be connected: $res" 'Firebrick' }
+  })
+  $bMine.Add_Click({
+    $p = "\\$($app.Target)\scan\users\$($app.User)"
+    if (Test-Path $p) { & $say ''; Start-Process explorer.exe $p } else { & $say 'You have no scans yet. Click "Scan now" to make one.' }
+  })
+  $bScan.Add_Click({ & $say ''; Start-Process "https://$(if ($ServerIP) { $ServerIP } else { $Server }):$Port/scan" })
+  $bReport.Add_Click({ Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Report" })
+  $f.Add_Shown({ $f.Activate(); & $refresh })
+  [void]$f.ShowDialog()
 }
 
 # ---------------------------------------------------------------- install (administrator)
@@ -558,6 +697,12 @@ function Install-Agent {
   $lnk = $sh.CreateShortcut((Join-Path $menu 'Printing problem - send report to IT.lnk'))
   $lnk.TargetPath = $ps; $lnk.Arguments = "$psArgs -Report"; $lnk.IconLocation = "$env:SystemRoot\System32\imageres.dll,46"
   $lnk.Description = 'Checks this PC and sends a printing report to the IT person'; $lnk.Save()
+  foreach ($p in $menu, (Join-Path $env:PUBLIC 'Desktop')) {
+    $lnk = $sh.CreateShortcut((Join-Path $p 'Printers and scans (printsrv).lnk'))
+    # conhost --headless: no black window behind it
+    $lnk.TargetPath = "$env:SystemRoot\System32\conhost.exe"; $lnk.Arguments = "--headless $ps $psArgs -App"; $lnk.IconLocation = "$env:SystemRoot\System32\imageres.dll,46"
+    $lnk.Description = 'Install the printers, connect drive S:, open your scans'; $lnk.Save()
+  }
   $scanUrl = "[InternetShortcut]`r`nURL=https://$(if ($ServerIP) { $ServerIP } else { $Server }):$Port/scan`r`nIconFile=$env:SystemRoot\System32\wiashext.dll`r`nIconIndex=2`r`n"
   foreach ($p in (Join-Path $menu 'Scan (printsrv).url'), (Join-Path $env:PUBLIC 'Desktop\Scan (printsrv).url')) {
     Set-Content -Path $p -Value $scanUrl -Encoding ASCII
@@ -567,12 +712,13 @@ function Install-Agent {
     Add-Type -Namespace Printsrv -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, System.IntPtr a, System.IntPtr b);'
     [Printsrv.Shell]::SHChangeNotify(0x08000000, 0x1000, [IntPtr]::Zero, [IntPtr]::Zero)
   } catch { }
-  'shortcuts: Start menu > printsrv, desktop "Scan (printsrv)"'
+  'shortcuts: Start menu > printsrv, desktop "Printers and scans (printsrv)" and "Scan (printsrv)"'
 }
 
 # ---------------------------------------------------------------- main
 if ($Install) { Install-Agent; exit 0 }
 if ($WatchScans) { Watch-Scans; exit 0 }
+if ($App) { Show-App; exit 0 }
 if ($Backup) { Watch-Server; exit 0 }
 if ($ApplyUpdate) { Complete-Update; exit 0 }
 if ($Repair) {

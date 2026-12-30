@@ -140,9 +140,11 @@ chmod 0640 /var/log/cups/accounting.log /var/log/cups/page_log
 # history. Limit the stock rule to access/error logs; keep usage logs for 5 years.
 STOCK=/etc/logrotate.d/cups-daemon
 if [[ -f $STOCK ]] && grep -q '/var/log/cups/\*log' "$STOCK"; then
-  cp -p "$STOCK" "$STOCK.orig-vcl" 2>/dev/null || true
+  cp -p "$STOCK" /etc/cups/logrotate-cups-daemon.orig-vcl 2>/dev/null || true
   sed -i 's#/var/log/cups/\*log#/var/log/cups/access_log /var/log/cups/error_log#' "$STOCK"
 fi
+# The copy used to be in logrotate.d: logrotate reads every file there and failed on it every night
+[[ ! -f $STOCK.orig-vcl ]] || mv "$STOCK.orig-vcl" /etc/cups/logrotate-cups-daemon.orig-vcl
 cat > /etc/logrotate.d/vcl-printsrv <<'EOF'
 /var/log/cups/page_log /var/log/cups/accounting.log {
     monthly
@@ -229,7 +231,13 @@ fi
 
 # ---------------------------------------------------------------------------
 step "7/9 Avahi (Mac discovery)"
+# Give out the IPv4 address only: the firewall rules are for $LAN_CIDR, so a PC that picks the
+# server's IPv6 address does not reach it by name
+AVAHI=/etc/avahi/avahi-daemon.conf
+before=$(cksum < "$AVAHI")
+sed -i -E 's/^#?use-ipv6=.*/use-ipv6=no/; s/^#?publish-aaaa-on-ipv4=.*/publish-aaaa-on-ipv4=no/' "$AVAHI"
 systemctl enable --now avahi-daemon >/dev/null 2>&1
+[[ $before == "$(cksum < "$AVAHI")" ]] || systemctl restart avahi-daemon
 ok "avahi: printers announced as ${SERVER_NAME}.local"
 
 # ---------------------------------------------------------------------------
