@@ -20,11 +20,16 @@
 <a href="https://github.com/mimnets/open-source-print-server/blob/main/docs/pc-updates.md" target="_blank" rel="noopener">docs/pc-updates.md</a>.</p>
 
 <table>
-  <thead><tr><th>PC</th><th>Version</th><th>Last seen</th><th>Test PC</th></tr></thead>
+  <thead><tr><th>PC</th><th>Name / user</th><th>Version</th><th>Last seen</th><th>Test PC</th></tr></thead>
   <tbody>
   {% for name, p in pcs %}
     <tr>
       <td><strong>{{ name }}</strong><br><small class="muted">{{ p.ip }}</small></td>
+      <td><form method="post" action="{{ url_for('pcs_label', name=name) }}" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="text" name="label" value="{{ p.label or '' }}" maxlength="60" placeholder="e.g. owner, department" aria-label="Name for {{ name }}">
+        <button>Save</button></form>
+        {% if users[p.ip] %}{% set u = users[p.ip] %}<br><small class="muted">last print: {{ u }}{% if names.get(u) %} ({{ names[u] }}){% endif %}</small>{% endif %}</td>
       <td>{{ p.sha[:8] }}
         {% if p.sha == new.sha %}<span class="badge ok">newest</span>
         {% elif p.sha == released.sha %}<span class="badge ok">released</span>
@@ -37,7 +42,7 @@
         {% if p.test %}<span class="badge printing">test PC</span> {% endif %}<button>{{ 'Remove' if p.test else 'Make test PC' }}</button></form></td>
     </tr>
   {% else %}
-    <tr><td colspan="4" class="empty">No PCs yet. A PC appears here after the current printsrv-setup.exe has run on it.</td></tr>
+    <tr><td colspan="5" class="empty">No PCs yet. A PC appears here after the current printsrv-setup.exe has run on it.</td></tr>
   {% endfor %}
   </tbody>
 </table>

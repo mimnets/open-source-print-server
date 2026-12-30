@@ -9,6 +9,9 @@ so nobody has to go to the PCs.
 Run the current `printsrv-setup.exe`. Versions from before this feature cannot update themselves. The PC then
 appears on the dashboard → **PC updates**.
 
+**Name / user** on that page shows who printed last from the PC's address (last 30 days). Type your own name for
+the PC there (owner, department) and click *Save*; it stays when the PC gets another address.
+
 ## Every update
 
 1. On the server: `sudo /opt/printsrv/server/update.sh`.

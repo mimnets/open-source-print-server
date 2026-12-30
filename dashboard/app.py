@@ -1312,7 +1312,12 @@ def api_agent_file(sha):
 @login_required
 def pcs():
     new, rows = agent_version(AGENT_SRC), load_pcs()
+    # Who uses the PC: the last person who printed from its address
+    now, users = dt.datetime.now().astimezone(), {}
+    for j in usage.load_jobs(now - dt.timedelta(days=30), now + dt.timedelta(minutes=1)):
+        users.setdefault(j["host"], j["user"])
     return render_template("pcs.html", page="pcs", new=new, released=agent_version(AGENT_RELEASED),
+                           users=users, names=usage.full_names(),
                            pcs=[(n, p) for n, p in sorted(rows.items()) if p.get("sha")],
                            tested=sum(1 for p in rows.values() if p.get("test") and p.get("sha") == new["sha"]))
 
@@ -1340,6 +1345,16 @@ def pcs_test(name):
     if name not in load_pcs():
         abort(404)
     change_pc(name, test=request.form.get("on") == "1")
+    return redirect(url_for("pcs"))
+
+
+@app.route("/pcs/<name>/label", methods=["POST"])
+@login_required
+def pcs_label(name):
+    check_csrf()
+    if name not in load_pcs():
+        abort(404)
+    change_pc(name, label=" ".join(request.form.get("label", "").split())[:60])
     return redirect(url_for("pcs"))
 
 

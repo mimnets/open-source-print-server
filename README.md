@@ -302,7 +302,8 @@ Details and limits: [docs/backup-printer.md](docs/backup-printer.md).
 
 The helper on the PCs updates itself from the server. After `update.sh`, dashboard → **PC updates**:
 the test PCs get the new version first; then click **Release to all PCs**. A PC where the new version
-does not start goes back by itself. PCs set up before this feature need the current
+does not start goes back by itself. The page shows who printed last from each PC, and you can give every PC a
+name (owner, department). PCs set up before this feature need the current
 `printsrv-setup.exe` once more. Guide: [docs/pc-updates.md](docs/pc-updates.md).
 
 ### Mac
